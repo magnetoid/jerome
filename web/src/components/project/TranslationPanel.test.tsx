@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import TranslationPanel, { FlaggedParagraphs } from "./TranslationPanel";
 import type { Project } from "@/hooks/useProjects";
 import { json, renderApp } from "@/test-utils";
-import { callsTo, pageApi, TRANSLATION, translateProject } from "./fixtures";
+import { activeJob, callsTo, GLOSSARY, pageApi, TRANSLATION, translateProject } from "./fixtures";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
@@ -161,5 +161,69 @@ describe("FlaggedParagraphs, after proofreading", () => {
       ));
       view.unmount();
     }
+  });
+});
+
+describe("TranslationPanel, the glossary at the start", () => {
+  const setUp = (project: Record<string, unknown> = {}, glossary: Record<string, unknown> = {}, open = vi.fn()) => {
+    pageApi({ "GET /v1/books/1/glossary": () => json(200, { ...GLOSSARY, ...glossary }) });
+    renderApp(
+      <TranslationPanel
+        project={translateProject(project) as unknown as Project}
+        format="docx"
+        onOpenGlossary={open}
+      />,
+    );
+    return open;
+  };
+
+  it("warns that there is no glossary yet", async () => {
+    const open = setUp({}, { terms: [], active: 0, suggested: 0 });
+    expect(await screen.findByText(
+      "No glossary yet. Names and terms may be translated differently across chapters.",
+    )).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open the glossary" }));
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("says how many terms will be used", async () => {
+    setUp({}, { active: 42, suggested: 0 });
+    expect(await screen.findByText("Glossary: 42 terms will be used.")).toBeInTheDocument();
+    expect(screen.queryByText(/No glossary yet/)).not.toBeInTheDocument();
+  });
+
+  it("says that suggestions waiting are not used", async () => {
+    setUp({}, { active: 42, suggested: 7 });
+    expect(await screen.findByText("7 suggested terms are not accepted and will not be used.")).toBeInTheDocument();
+  });
+
+  it("says nothing of terms for a translation service", async () => {
+    setUp({}, { translation_service: true, active: 0, suggested: 0 });
+    await screen.findByRole("button", { name: "Start translation" });
+    await waitFor(() => expect(screen.queryByText(/No glossary yet/)).not.toBeInTheDocument());
+  });
+
+  it("cannot start the translation while the glossary proposal holds the book", async () => {
+    setUp({ active_job: activeJob({ type: "glossary" }) });
+    expect(await screen.findByText(
+      "The glossary proposal is still running. Translation can start when it is done.",
+    )).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Start translation" })).toBeDisabled());
+  });
+
+  it("cannot start proofreading while the glossary proposal holds the book", async () => {
+    pageApi({ "GET /v1/books/1/translation": () => json(200, TRANSLATION) });
+    renderApp(
+      <TranslationPanel
+        project={translateProject({
+          stage: "translated", translation: TRANSLATION.counts, active_job: activeJob({ type: "glossary" }),
+        }) as unknown as Project}
+        format="docx"
+      />,
+    );
+    expect(await screen.findByText(
+      "The glossary proposal is still running. Proofreading can start when it is done.",
+    )).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start proofreading" })).toBeDisabled();
   });
 });

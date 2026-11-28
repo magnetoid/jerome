@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -33,9 +33,11 @@ interface Props {
   openCount?: number;
   /** Paragraphs of a translated book that could not be translated (they keep their source text). */
   flaggedCount?: number;
+  /** Why proofreading cannot start now: the Start button is disabled and this is shown beside it. */
+  blockedBy?: ReactNode;
 }
 
-export default function StartPanel({ bookId, openCount = 0, flaggedCount = 0 }: Props) {
+export default function StartPanel({ bookId, openCount = 0, flaggedCount = 0, blockedBy }: Props) {
   const client = useQueryClient();
   const chapters = useQuery({
     queryKey: chaptersKey(bookId),
@@ -90,7 +92,7 @@ export default function StartPanel({ bookId, openCount = 0, flaggedCount = 0 }: 
     },
   });
 
-  const canStart = ticked.length > 0 && inSync && !mark.isPending && limitValid && !start.isPending;
+  const canStart = ticked.length > 0 && inSync && !mark.isPending && limitValid && !start.isPending && !blockedBy;
 
   function toggle(c: Chapter, on: boolean) {
     setTicks(on ? [...ticked, c.id] : ticked.filter((id) => id !== c.id));
@@ -174,9 +176,12 @@ export default function StartPanel({ bookId, openCount = 0, flaggedCount = 0 }: 
 
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 
-      <Button type="submit" disabled={!canStart}>
-        {start.isPending ? "Starting…" : "Start proofreading"}
-      </Button>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Button type="submit" disabled={!canStart}>
+          {start.isPending ? "Starting…" : "Start proofreading"}
+        </Button>
+        {blockedBy && <p className="text-sm text-muted-foreground">{blockedBy}</p>}
+      </div>
     </form>
   );
 }

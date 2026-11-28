@@ -13,17 +13,21 @@ export function passesLabel(passes: string[]): string {
   return passes.includes("ai") ? "AI + LanguageTool" : "Free check";
 }
 
-/** "Translation", "Proofreading" or "Finished EPUB"/"Finished PDF", for copy that names what a job does. */
+/** "Translation", "Proofreading", "Glossary suggestions" or "Finished EPUB"/"Finished PDF", for copy that names what a job does. */
 export function jobNoun(j: { type: string; passes?: string[] }): string {
   if (j.type === "translate") return "Translation";
   if (j.type === "import") return "PDF import";
+  if (j.type === "glossary") return "Glossary suggestions";
   if (j.type === "publish") return FINISHED[j.passes?.[0] ?? ""] ?? "Finished file";
   return "Proofreading";
 }
 
 /** The newest job that is part of the review (proofreading or translation), not a finished file. */
 export const latestReviewJob = (jobs: Job[] | undefined) =>
-  jobs?.find((j) => j.type !== "publish" && j.type !== "import");
+  jobs?.find((j) => j.type !== "publish" && j.type !== "import" && j.type !== "glossary");
+
+/** The newest job that proposed glossary terms. */
+export const latestGlossaryJob = (jobs: Job[] | undefined) => jobs?.find((j) => j.type === "glossary");
 
 /** The newest PDF import job of a book. */
 export const latestImportJob = (jobs: Job[] | undefined) => jobs?.find((j) => j.type === "import");
@@ -74,7 +78,7 @@ export interface JobTask {
 
 export interface Job {
   id: number;
-  /** "proofread", "translate", "publish" or "import". */
+  /** "proofread", "translate", "glossary", "publish" or "import". */
   book_id: number;
   type: string;
   status: "queued" | "running" | "paused_cost_cap" | "cancelled" | "failed" | "completed";

@@ -3,9 +3,15 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { json } from "@/test-utils";
-import { bodyOf, callsTo, glossaryApi, GLOSSARY, project, renderPage, translateProject } from "./fixtures";
+import { POLL_MS } from "@/hooks/useProjects";
+import {
+  activeJob, bodyOf, callsTo, estimate, glossaryApi, GLOSSARY, job, project, renderPage, translateProject,
+} from "./fixtures";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 async function openTab() {
   await userEvent.click(await screen.findByRole("tab", { name: "Glossary" }));
@@ -230,5 +236,183 @@ describe("GlossaryTab", () => {
     expect(screen.getByLabelText("Source")).toHaveFocus();
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByLabelText("Source")).not.toBeInTheDocument();
+  });
+
+  describe("AI proposal", () => {
+    const running = () => translateProject({ active_job: activeJob({ type: "glossary", status: "running" }) });
+    const glossaryJob = (over: Record<string, unknown> = {}) => job({ type: "glossary", passes: [], chapter_ids: [], ...over });
+
+    it("asks for a cost limit before the AI reads the book", async () => {
+      const f = glossaryApi({
+        "POST /v1/books/1/estimate": () => json(200, estimate("1.2")),
+        "POST /v1/books/1/jobs": () => json(201, glossaryJob({ status: "queued" })),
+      });
+      renderPage();
+      await openTab();
+      await userEvent.click(await screen.findByRole("button", { name: "Suggest with AI" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(await within(dialog).findByText(/Estimated cost: .*1\.00.* to .*1\.20/)).toBeInTheDocument();
+      // The Overview asked for the translation estimate too; the dialog asks for its own.
+      expect(callsTo(f, "POST", "/v1/books/1/estimate").map(bodyOf)).toContainEqual({ type: "glossary" });
+      const limit = within(dialog).getByLabelText("Cost limit (dollars)");
+      await waitFor(() => expect(limit).toHaveValue(2));
+      await userEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+      await waitFor(() => expect(callsTo(f, "POST", "/v1/books/1/jobs")).toHaveLength(1));
+      expect(bodyOf(callsTo(f, "POST", "/v1/books/1/jobs")[0])).toEqual({ type: "glossary", max_cost: 2 });
+    });
+
+    it("shows the server's refusal to start inside the dialog", async () => {
+      glossaryApi({ "POST /v1/books/1/jobs": () => json(409, { detail: "a job is already running" }) });
+      renderPage();
+      await openTab();
+      await userEvent.click(await screen.findByRole("button", { name: "Suggest with AI" }));
+      const dialog = await screen.findByRole("dialog");
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: "Start" })).toBeEnabled());
+      await userEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("a job is already running");
+    });
+
+    it("shows the proposal's progress while it runs", async () => {
+      glossaryApi({}, running());
+      renderPage();
+      await openTab();
+      const bar = await screen.findByRole("progressbar", { name: "Suggesting glossary terms" });
+      expect(bar).toHaveAttribute("data-running", "true");
+      expect(screen.getByRole("button", { name: "Suggest with AI" })).toBeDisabled();
+    });
+
+    it("keeps fetching the list while the proposal runs", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const f = glossaryApi({}, running());
+      renderPage();
+      await openTab();
+      await screen.findByText("2 terms");
+      const before = callsTo(f, "GET", "/v1/books/1/glossary").length;
+      await vi.advanceTimersByTimeAsync(POLL_MS + 100);
+      await waitFor(() => expect(callsTo(f, "GET", "/v1/books/1/glossary").length).toBeGreaterThan(before));
+    });
+
+    it("does not poll the list when no proposal runs", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const f = glossaryApi();
+      renderPage();
+      await openTab();
+      await screen.findByText("2 terms");
+      const before = callsTo(f, "GET", "/v1/books/1/glossary").length;
+      await vi.advanceTimersByTimeAsync(POLL_MS * 3);
+      expect(callsTo(f, "GET", "/v1/books/1/glossary")).toHaveLength(before);
+    });
+
+    it("offers to raise the limit when the proposal paused at its cost limit", async () => {
+      const paused = translateProject({ active_job: activeJob({ type: "glossary", status: "paused_cost_cap" }) });
+      const f = glossaryApi({
+        "GET /v1/books/1/jobs": () => json(200, [glossaryJob({ status: "paused_cost_cap", cost_actual: "4.00", tasks: [] })]),
+        "POST /v1/jobs/9/resume": () => json(200, glossaryJob({ status: "running" })),
+      }, paused);
+      renderPage();
+      await openTab();
+      expect(await screen.findByText(/Glossary suggestions paused at its cost limit/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+      await waitFor(() => expect(callsTo(f, "POST", "/v1/jobs/9/resume")).toHaveLength(1));
+    });
+
+    it("says so when the last proposal failed", async () => {
+      glossaryApi({
+        "GET /v1/books/1/jobs": () => json(200, [glossaryJob({ id: 8, status: "failed", tasks: [] }), job({ id: 2, type: "translate", status: "completed" })]),
+      });
+      renderPage();
+      await openTab();
+      expect(await screen.findByText(/Glossary suggestions stopped because something went wrong/)).toBeInTheDocument();
+    });
+
+    it("says nothing about an earlier proposal that finished", async () => {
+      glossaryApi({ "GET /v1/books/1/jobs": () => json(200, [glossaryJob({ status: "completed", tasks: [] })]) });
+      renderPage();
+      await openTab();
+      await screen.findByText("2 terms");
+      expect(screen.queryByText(/Glossary suggestions/)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("check", () => {
+    const translated = () => translateProject({ stage: "translated", translation: { done: 37, flagged: 0, kept: 0 } });
+    const miss = (blockId: number, chapterId: number, termId: number, source: string, target: string) => ({
+      term: { id: termId, source, target }, chapter_id: chapterId, block_id: blockId,
+      source_text: `The ${source} stood there.`, text: `Der Turm stand dort (${blockId}).`,
+    });
+    const CHECK = {
+      total: 2,
+      misses: [miss(501, 11, 7, "lighthouse", "Leuchtturm"), miss(502, 12, 7, "lighthouse", "Leuchtturm")],
+    };
+    const checkApi = (over: Parameters<typeof glossaryApi>[0] = {}) =>
+      glossaryApi({ "GET /v1/books/1/glossary/check": () => json(200, CHECK), ...over }, translated());
+
+    it("lists the paragraphs that use another wording", async () => {
+      checkApi();
+      renderPage();
+      await openTab();
+      expect(await screen.findByText("2 paragraphs use another wording")).toBeInTheDocument();
+      const first = screen.getByText("Der Turm stand dort (501).").closest("li")!;
+      await waitFor(() => expect(first).toHaveTextContent("1. Arrival"));
+      expect(within(first).getByText("The lighthouse stood there.")).toBeInTheDocument();
+      expect(within(first).getByRole("link", { name: /Preview/ })).toHaveAttribute("href", "/projects/1/preview/11");
+      expect(within(first).getByRole("button", { name: "Translate again" })).toBeEnabled();
+      // One group for the term, not one per paragraph.
+      expect(screen.getAllByText("lighthouse → Leuchtturm")).toHaveLength(1);
+    });
+
+    it("translates a paragraph again from the check", async () => {
+      const f = checkApi({ "POST /v1/blocks/501/translate": () => json(200, { id: 501, chapter_id: 11, text: "x", translation_status: "done" }) });
+      renderPage();
+      await openTab();
+      const item = (await screen.findByText("Der Turm stand dort (501).")).closest("li")!;
+      const before = callsTo(f, "GET", "/v1/books/1/glossary/check").length;
+      await userEvent.click(within(item).getByRole("button", { name: "Translate again" }));
+      await waitFor(() => expect(callsTo(f, "POST", "/v1/blocks/501/translate")).toHaveLength(1));
+      await waitFor(() => expect(callsTo(f, "GET", "/v1/books/1/glossary/check").length).toBeGreaterThan(before));
+    });
+
+    it("shows why a paragraph cannot be translated again", async () => {
+      checkApi({ "POST /v1/blocks/501/translate": () => json(409, { detail: "a job is running on this book" }) });
+      renderPage();
+      await openTab();
+      const item = (await screen.findByText("Der Turm stand dort (501).")).closest("li")!;
+      await userEvent.click(within(item).getByRole("button", { name: "Translate again" }));
+      expect(await within(item).findByRole("alert")).toHaveTextContent("a job is running on this book");
+      const other = screen.getByText("Der Turm stand dort (502).").closest("li")!;
+      expect(within(other).queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("says when every translated paragraph uses the glossary", async () => {
+      checkApi({ "GET /v1/books/1/glossary/check": () => json(200, { total: 0, misses: [] }) });
+      renderPage();
+      await openTab();
+      expect(await screen.findByText("Every translated paragraph uses the glossary")).toBeInTheDocument();
+    });
+
+    it("says how many misses are not shown", async () => {
+      const misses = Array.from({ length: 200 }, (_, i) => miss(600 + i, 11, 7, "lighthouse", "Leuchtturm"));
+      checkApi({ "GET /v1/books/1/glossary/check": () => json(200, { total: 250, misses }) });
+      renderPage();
+      await openTab();
+      expect(await screen.findByText("250 paragraphs use another wording")).toBeInTheDocument();
+      expect(screen.getByText("Showing the first 200 of 250")).toBeInTheDocument();
+    });
+
+    it("shows a failed check", async () => {
+      checkApi({ "GET /v1/books/1/glossary/check": () => json(500, { detail: "check failed" }) });
+      renderPage();
+      await openTab();
+      expect(await screen.findByText("check failed")).toBeInTheDocument();
+    });
+
+    it("has no check before anything is translated", async () => {
+      const f = glossaryApi({}, translateProject({ translation: { pending: 40, done: 0, kept: 0 } }));
+      renderPage();
+      await openTab();
+      await screen.findByText("2 terms");
+      expect(screen.queryByText(/another wording|uses the glossary/)).not.toBeInTheDocument();
+      expect(callsTo(f, "GET", "/v1/books/1/glossary/check")).toHaveLength(0);
+    });
   });
 });

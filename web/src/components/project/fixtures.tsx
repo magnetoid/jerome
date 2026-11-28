@@ -83,6 +83,9 @@ export const PUBLICATION = {
   rights: "© 2026 Ann Author", description: null, trim_size: "6x9in", has_cover: false,
 };
 
+/** A glossary with nothing in it, as the translation start panel reads it by default. */
+export const EMPTY_GLOSSARY = { terms: [], active: 0, suggested: 0, limit: 500, translation_service: false };
+
 /** Every read the page makes, with sensible defaults; override per test. */
 export function pageApi(over: Record<string, Parameters<typeof mockApi>[0][string]> = {}, proj: P = project()) {
   return mockApi({
@@ -95,6 +98,7 @@ export function pageApi(over: Record<string, Parameters<typeof mockApi>[0][strin
     "GET /v1/books/1/auto-apply": () => json(200, AUTO),
     "POST /v1/books/1/estimate": () => json(200, estimate()),
     "GET /v1/books/1/publication": () => json(200, PUBLICATION),
+    "GET /v1/books/1/glossary": () => json(200, EMPTY_GLOSSARY),
     ...over,
   });
 }
