@@ -12,7 +12,13 @@ from mcp.types import ToolAnnotations
 
 from jerome.api import routes_glossary, routes_jobs
 from jerome.api.routes_jobs import JobIn
-from jerome.api.schemas import GlossaryCopyIn, GlossaryTermIn, GlossaryTermPatch
+from jerome.api.schemas import (
+    GlossaryCopyIn,
+    GlossaryOut,
+    GlossaryTermIn,
+    GlossaryTermOut,
+    GlossaryTermPatch,
+)
 from jerome.core.agent_actions import record_action
 from jerome.errors import InvalidChangeError, NotFound
 from jerome.mcp.context import ToolContext, call
@@ -51,7 +57,7 @@ def get_glossary(book_id: int) -> dict[str, Any]:
     /v1/books/{id}/glossary."""
 
     def body(c: ToolContext) -> dict[str, Any]:
-        return rest_json(routes_glossary.get_glossary(book_id, c.session, c.registry))
+        return rest_json(routes_glossary.get_glossary(book_id, c.session, c.registry), GlossaryOut)
 
     return call(body)
 
@@ -96,13 +102,16 @@ def set_glossary_term(
                 raise InvalidChangeError("status can only be set on an existing term")
             request = GlossaryTermIn(**fields)
             term = rest_json(
-                routes_glossary.add_term(book_id, request, c.session, c.principal.actor)
+                routes_glossary.add_term(book_id, request, c.session, c.principal.actor),
+                GlossaryTermOut,
             )
             summary = f"Added glossary term {term['source']!r}"
         else:
             _term_of(c, book_id, term_id)
             patch = GlossaryTermPatch(**fields)
-            term = rest_json(routes_glossary.update_term(term_id, patch, c.session))
+            term = rest_json(
+                routes_glossary.update_term(term_id, patch, c.session), GlossaryTermOut
+            )
             summary = f"Changed glossary term {term['source']!r}"
         record_action(
             c.session,

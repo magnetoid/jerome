@@ -107,6 +107,20 @@ def test_set_with_term_id_changes_only_what_is_given(client, mcp_auth, session, 
     assert [a.tool for a in actions(session)] == ["set_glossary_term"] * 3
 
 
+def test_changed_term_is_the_rest_json(client, auth, mcp_auth, tid):
+    term = tool_json(set_term(client, mcp_auth, tid))
+    changed = tool_json(
+        mcp_call(
+            client,
+            mcp_auth,
+            "set_glossary_term",
+            {"book_id": tid, "term_id": term["id"], "target": "Wächter"},
+        )
+    )
+    rest = client.get(f"/v1/books/{tid}/glossary", headers=auth).json()
+    assert rest["terms"] == [changed]  # timestamps included
+
+
 def test_set_errors_are_the_routes_errors(client, auth, mcp_auth, tid):
     tool_json(set_term(client, mcp_auth, tid))
     rest = client.post(
