@@ -34,7 +34,8 @@ def upgrade() -> None:
             "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),
         sa.CheckConstraint(
-            "kind IN ('term', 'name', 'title', 'place')", name="ck_glossary_terms_kind"
+            "kind IN ('person', 'place', 'organisation', 'title', 'term')",
+            name="ck_glossary_terms_kind",
         ),
         sa.CheckConstraint("status IN ('suggested', 'active')", name="ck_glossary_terms_status"),
         sa.CheckConstraint("origin IN ('manual', 'ai', 'copied')", name="ck_glossary_terms_origin"),

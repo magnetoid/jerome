@@ -179,12 +179,17 @@ def test_add_suggestions_skips_existing_sources_and_stops_at_the_limit(session, 
     n = add_suggestions(
         session,
         book.id,
-        [ProposedTerm("Warden", "x", "term", None), ProposedTerm("Order", "y", "name", "n")],
+        [ProposedTerm("Warden", "x", "term", None), ProposedTerm("Order", "y", "person", "n")],
         actor="a",
     )
     assert n == 1
     order = next(t for t in list_terms(session, book.id) if t.source == "Order")
-    assert (order.status, order.origin, order.kind, order.note) == ("suggested", "ai", "name", "n")
+    assert (order.status, order.origin, order.kind, order.note) == (
+        "suggested",
+        "ai",
+        "person",
+        "n",
+    )
     many = [ProposedTerm(f"m{i}", "x", "term", None) for i in range(MAX_TERMS)]
     assert add_suggestions(session, book.id, many, actor="a") == MAX_TERMS - 2
     total = session.scalar(
@@ -237,3 +242,31 @@ def test_terms_go_with_their_book(session, tmp_storage):
     session.execute(Book.__table__.delete().where(Book.id == book.id))
     count = session.scalar(select(func.count()).select_from(GlossaryTerm))
     assert count == 0
+
+
+def test_every_kind_of_the_vocabulary_is_accepted(session, tmp_storage):
+    book = translated(session, tmp_storage)
+    for kind in ("person", "place", "organisation", "title", "term"):
+        assert add(session, book, f"S {kind}", kind=kind).kind == kind
+
+
+def test_copy_that_would_pass_the_limit_is_a_conflict_and_copies_nothing(session, tmp_storage):
+    old = translated(session, tmp_storage)
+    new = translated(session, tmp_storage, src="en-US", tgt="de-AT")
+    session.add_all(
+        GlossaryTerm(
+            book_id=old.id,
+            source=f"t{i}",
+            target="x",
+            kind="term",
+            status="active",
+            origin="manual",
+            created_by="a",
+        )
+        for i in range(MAX_TERMS)
+    )
+    add(session, new, "other")
+    session.flush()
+    with pytest.raises(Conflict, match="500"):
+        copy_terms(session, new.id, old.id, actor="b")
+    assert [t.source for t in list_terms(session, new.id)] == ["other"]

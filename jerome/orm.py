@@ -477,7 +477,7 @@ class LearnedWord(Base):
     created_at: Mapped[datetime] = _ts()
 
 
-GLOSSARY_KINDS = ("term", "name", "title", "place")
+GLOSSARY_KINDS = ("person", "place", "organisation", "title", "term")
 GLOSSARY_STATUSES = ("suggested", "active")
 GLOSSARY_ORIGINS = ("manual", "ai", "copied")
 

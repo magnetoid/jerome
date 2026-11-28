@@ -48,7 +48,7 @@ def translation_book(session: Session, book_id: int) -> Book:
         raise NotFound(f"book {book_id} not found")
     ensure_not_source(session, book_id)
     if book.work != "translate":
-        raise Conflict(f"book {book_id} is not a translation project; it has no glossary")
+        raise Conflict(f"book {book_id} is not a translation project")
     return book
 
 
@@ -248,18 +248,16 @@ def copy_terms(session: Session, book_id: int, from_book_id: int, *, actor: str)
         .where(GlossaryTerm.book_id == from_book_id, GlossaryTerm.status == "active")
         .order_by(GlossaryTerm.source, GlossaryTerm.id)
     )
-    room = MAX_TERMS - _count(session, book_id)
-    added = skipped = 0
-    for t in session.scalars(stmt):
-        inserted = 0
-        if room > 0:
-            inserted = _insert(
-                session, book_id, t.source, t.target, t.note, t.kind, "active", "copied", actor
-            )
-        room -= inserted
-        added += inserted
-        skipped += 1 - inserted
-    return added, skipped
+    existing = set(
+        session.scalars(select(GlossaryTerm.source).where(GlossaryTerm.book_id == book_id))
+    )
+    wanted = list(session.scalars(stmt))
+    new_terms = [t for t in wanted if t.source not in existing]
+    if len(existing) + len(new_terms) > MAX_TERMS:
+        raise Conflict(f"copying {len(new_terms)} terms would pass the limit of {MAX_TERMS} terms")
+    for t in new_terms:
+        _insert(session, book_id, t.source, t.target, t.note, t.kind, "active", "copied", actor)
+    return len(new_terms), len(wanted) - len(new_terms)
 
 
 def _insert(
