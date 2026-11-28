@@ -43,6 +43,7 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from jerome.core.auto_apply import AutoApplyPolicy, apply_clear_cut, get_policy
 from jerome.core.books import block_texts
+from jerome.core.glossary import active_entries
 from jerome.core.learned_words import rules_for
 from jerome.core.style_sheets import get_style_sheet
 from jerome.core.suggestions import add_candidates
@@ -75,6 +76,7 @@ from jerome.proofread.merge import merge_candidates
 from jerome.publish.build import prepare, render
 from jerome.publish.model import PublishError
 from jerome.storage import Storage
+from jerome.translate.glossary import GlossaryEntry
 from jerome.translate.pass_ import TranslateChunk, TranslateItem, run_translate_pass
 from jerome.translate.tags import Decoded
 from jerome.types import BlockText, Candidate, StyleSheet
@@ -215,6 +217,7 @@ class _Plan:
     source_style: StyleSheet | None = None  # translate jobs: the source book's
     learned: LearnedRules = frozenset()  # learned words for the style's language
     attempts: int = 0  # the task's failed attempts before this one
+    glossary: tuple[GlossaryEntry, ...] = ()  # translate jobs: the book's active terms
 
 
 def _lock_job(session: Session, job_id: int) -> Job:
@@ -298,6 +301,7 @@ def _start(sf: SessionFactory, task_id: int, deps: WorkerDeps) -> _Plan | None:
         if task.kind == "chapter" and job.type == "translate":
             plan.chunks = translation_chunks(s, job.book_id, task.chapter_id)
             plan.source_style = get_style_sheet(s, book.source_book_id)
+            plan.glossary = active_entries(s, job.book_id)
         elif task.kind == "chapter":
             texts = block_texts(s, job.book_id, task.chapter_id, proofreadable_only=True)
             plan.chunks = attach_sources(s, book, chunk_blocks(texts))
@@ -543,7 +547,14 @@ def _translate_calls(
         context = context_from(pairs[: position[items[0].block_id]])
         try:
             res = run_translate_pass(
-                TranslateChunk(items), source, target, context, provider, cfg.model, cfg.effort
+                TranslateChunk(items),
+                source,
+                target,
+                context,
+                provider,
+                cfg.model,
+                cfg.effort,
+                plan.glossary,
             )
         except BilledError as exc:
             billed = billed_from(exc)

@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jerome.core.books import block_texts, ensure_imported, get_book, list_chapters
+from jerome.core.glossary import active_entries
 from jerome.core.style_sheets import get_style_sheet
 from jerome.core.translation import (
     NO_TRANSLATION_MODEL,
@@ -190,6 +191,7 @@ def estimate_translation(session: Session, registry: Registry, book_id: int) -> 
     price = registry.price(config.model)
     source = get_style_sheet(session, book.source_book_id)
     target = get_style_sheet(session, book_id)
+    glossary = active_entries(session, book_id)
     pending = set(
         session.scalars(
             select(Block.id).where(Block.book_id == book_id, Block.translation_status == "pending")
@@ -211,7 +213,9 @@ def estimate_translation(session: Session, registry: Registry, book_id: int) -> 
             ]
             if not items:
                 continue
-            system, user = build_translate_request(source, target, TranslateChunk(items), [])
+            system, user = build_translate_request(
+                source, target, TranslateChunk(items), [], glossary
+            )
             input_tokens = _count(provider, config.model, system, user)
             output_tokens = -(-input_tokens * 14 // 10)  # ceil(1.4 * input)
             full = cost(price, Usage(input_tokens, output_tokens))
