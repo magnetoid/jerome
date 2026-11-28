@@ -1,4 +1,4 @@
-"""Cost estimates for proofreading and translation jobs."""
+"""Cost estimates for proofreading, translation and glossary jobs."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -6,10 +6,10 @@ from decimal import Decimal
 from typing import Literal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from jerome.core.books import block_texts, ensure_imported, get_book, list_chapters
-from jerome.core.glossary import active_entries
+from jerome.core.glossary import active_entries, translation_book
 from jerome.core.style_sheets import get_style_sheet
 from jerome.core.translation import (
     NO_TRANSLATION_MODEL,
@@ -22,9 +22,16 @@ from jerome.core.translation import (
 from jerome.errors import Conflict, NotFound
 from jerome.models import Registry, Usage, cost
 from jerome.models.base import SystemPart
-from jerome.orm import Block
+from jerome.orm import Block, Book, Chapter
 from jerome.proofread.ai_pass import Chunk, build_request, chunk_blocks
+from jerome.translate.glossary import plain
 from jerome.translate.pass_ import TranslateChunk, build_translate_request, chunk_items
+from jerome.translate.terms_pass import (
+    NO_GLOSSARY_MODEL,
+    build_terms_request,
+    chunk_texts,
+    terms_model,
+)
 from jerome.types import StyleSheet
 
 PassName = Literal["languagetool", "ai", "consistency"]
@@ -232,3 +239,90 @@ def estimate_translation(session: Session, registry: Registry, book_id: int) -> 
                 )
     total = CostRange(low, high)
     return Estimate(sum(chapter_chunks.values()), {"translate": total}, total, chapter_chunks)
+
+
+GLOSSARY_OUTPUT_LOW = 600  # output tokens per call assumed for the low bound
+GLOSSARY_OUTPUT_HIGH = 1500  # and for the high bound
+
+
+def _source_chapters(session: Session, book_id: int) -> dict[int, int]:
+    """Translated chapter id -> the id of the source chapter it mirrors (same ordinal)."""
+    src = aliased(Chapter)
+    rows = session.execute(
+        select(Chapter.id, src.id)
+        .join(Book, Book.id == Chapter.book_id)
+        .join(src, (src.book_id == Book.source_book_id) & (src.ordinal == Chapter.ordinal))
+        .where(Chapter.book_id == book_id)
+    )
+    return {chapter_id: source_id for chapter_id, source_id in rows}
+
+
+def _texts(session: Session, source_chapter_ids: Sequence[int]) -> dict[int, list[str]]:
+    """Source chapter id -> its blocks' texts in order, placeholders removed; blank ones left
+    out, so a chapter with no text is absent."""
+    rows = session.execute(
+        select(Block.chapter_id, Block.text)
+        .where(Block.chapter_id.in_(list(source_chapter_ids)))
+        .order_by(Block.chapter_id, Block.ordinal, Block.id)
+    )
+    out: dict[int, list[str]] = {}
+    for chapter_id, text in rows:
+        if (seen := plain(text)).strip():
+            out.setdefault(chapter_id, []).append(seen)
+    return out
+
+
+def glossary_chapter_ids(session: Session, book_id: int) -> list[int]:
+    """Chapters of a translated book whose source chapter has text, in book order."""
+    mirrored = _source_chapters(session, book_id)
+    with_text = _texts(session, list(mirrored.values()))
+    return [c.id for c in list_chapters(session, book_id) if mirrored.get(c.id) in with_text]
+
+
+def glossary_chunks(session: Session, book_id: int, chapter_id: int) -> list[list[str]]:
+    """The chunks a glossary task runs: the texts of the chapter's source chapter, as the
+    worker builds them, so chunk indexes match."""
+    source_id = _source_chapters(session, book_id).get(chapter_id)
+    if source_id is None:
+        return []
+    return chunk_texts(_texts(session, [source_id]).get(source_id, []))
+
+
+def estimate_glossary(session: Session, registry: Registry, book_id: int) -> Estimate:
+    """Cost of proposing glossary terms from the whole source book. Input is counted as for
+    translation, with no known terms; output is GLOSSARY_OUTPUT_LOW tokens per call for the
+    low bound, with the system part cached after the first call, and GLOSSARY_OUTPUT_HIGH
+    for the high bound."""
+    book = translation_book(session, book_id)
+    ensure_imported(book)
+    chosen = terms_model(registry, local_only=book.local_only)
+    if chosen is None:
+        raise Conflict(NO_GLOSSARY_MODEL)
+    provider, config, _ = chosen
+    price = registry.price(config.model)
+    source = get_style_sheet(session, book.source_book_id)
+    target = get_style_sheet(session, book_id)
+    chapter_chunks: dict[int, int] = {}
+    low = high = Decimal(0)
+    sys_tokens: int | None = None
+    first = True
+    for cid in glossary_chapter_ids(session, book_id):
+        chunks = glossary_chunks(session, book_id, cid)
+        chapter_chunks[cid] = len(chunks)
+        for texts in chunks:
+            system, user = build_terms_request(source, target, texts, known=[])
+            input_tokens = _count(provider, config.model, system, user)
+            high += cost(price, Usage(input_tokens, GLOSSARY_OUTPUT_HIGH))
+            if first:  # the first call writes the cache
+                low += cost(price, Usage(input_tokens, GLOSSARY_OUTPUT_LOW))
+                first = False
+                continue
+            if sys_tokens is None:  # the system prefix is identical for every chunk
+                sys_tokens = _count(provider, config.model, system, "")
+            cached = min(sys_tokens, input_tokens)
+            low += cost(
+                price,
+                Usage(input_tokens - cached, GLOSSARY_OUTPUT_LOW, cache_read_tokens=cached),
+            )
+    total = CostRange(low, high)
+    return Estimate(sum(chapter_chunks.values()), {"glossary": total}, total, chapter_chunks)

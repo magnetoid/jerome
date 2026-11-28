@@ -163,7 +163,8 @@ def list_projects(session: Session) -> list[dict]:
         r.book_id: r
         for r in session.execute(
             select(Job.book_id, Job.type, Job.status, Job.created_by, Job.created_at)
-            .where(Job.type != "publish")  # making a finished file is not a review stage
+            # neither making a finished file nor suggesting glossary terms is a review stage
+            .where(Job.type.notin_(("publish", "glossary")))
             .ext(distinct_on(Job.book_id))
             .order_by(Job.book_id, Job.created_at.desc(), Job.id.desc())
         )
@@ -178,7 +179,7 @@ def list_projects(session: Session) -> list[dict]:
     }
 
     newest_active = (
-        select(Job.id, Job.book_id, Job.status, Job.cost_actual, Job.max_cost)
+        select(Job.id, Job.book_id, Job.type, Job.status, Job.cost_actual, Job.max_cost)
         .where(Job.status.in_(ACTIVE_JOB_STATUSES), Job.type != "publish")
         .ext(distinct_on(Job.book_id))
         .order_by(Job.book_id, Job.created_at.desc(), Job.id.desc())
@@ -220,8 +221,10 @@ def list_projects(session: Session) -> list[dict]:
                 "work": b.work,
                 "source_variant": source_variant.get(b.id),
                 "translation": counts_by_status,
-                "stage": derive_stage(
-                    active_job=act is not None and act.status in ("queued", "running"),
+                "stage": derive_stage(  # a glossary job leaves the stage as it was
+                    active_job=act is not None
+                    and act.status in ("queued", "running")
+                    and act.type != "glossary",
                     latest_job_status=job.status if job else None,
                     open_count=open_n,
                     completed_jobs=completed.get(b.id, 0),
@@ -237,6 +240,7 @@ def list_projects(session: Session) -> list[dict]:
                 if act is None
                 else {
                     "id": act.id,
+                    "type": act.type,
                     "status": act.status,
                     "chapters_done": act.done,
                     "chapters_total": act.total,

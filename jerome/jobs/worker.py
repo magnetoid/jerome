@@ -19,6 +19,16 @@ so its blocks end ``done`` or ``flagged``, never stuck ``pending``.
 A stop request (SIGTERM or SIGINT, via the ``stop`` event) is honoured between chunks: the
 chunk in flight is committed, then the task and its job go back to ``queued``.
 
+A glossary job (``Job.type == "glossary"``) proposes glossary terms from the source book.
+Its chapter tasks carry the translated book's chapter ids; a task's chunks are the texts of
+the source chapter its chapter mirrors (``glossary_chunks``). Per chunk the terms the book
+already has are read in a short session, the model call runs with no transaction open and
+its bill goes to ``paid.calls`` at once, then one locked write records the usage (pass name
+``glossary``), stores the proposed terms as suggestions (``add_suggestions``) and advances
+the task. A refused chunk is skipped at once; a chunk whose reply is unusable is retried as a
+task and skipped on the task's last attempt. Both store nothing and are counted in the job's
+stats; neither fails the job. The job never changes the project's stage.
+
 An import job (``Job.type == "import"``) runs its ``import_*`` tasks in
 ``jerome.pdfimport.job``; its model calls are recorded with pass name ``ocr``.
 
@@ -43,7 +53,7 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from jerome.core.auto_apply import AutoApplyPolicy, apply_clear_cut, get_policy
 from jerome.core.books import block_texts
-from jerome.core.glossary import active_entries
+from jerome.core.glossary import active_entries, add_suggestions, list_terms
 from jerome.core.learned_words import rules_for
 from jerome.core.style_sheets import get_style_sheet
 from jerome.core.suggestions import add_candidates
@@ -59,11 +69,12 @@ from jerome.core.translation import (
     title_pending,
 )
 from jerome.errors import Conflict, JeromeError
-from jerome.jobs.estimate import included_chapter_ids, translation_chunks
+from jerome.jobs.estimate import glossary_chunks, included_chapter_ids, translation_chunks
 from jerome.jobs.webhooks import send_webhook
 from jerome.models import ModelOutputError, ModelRefusal, Registry, Usage, cost
 from jerome.models.base import BilledError
 from jerome.models.pricing import Price
+from jerome.models.registry import PassConfig
 from jerome.orm import Block, Book, Job, JobTask, ModelUsage
 from jerome.proofread.ai_pass import AiPassResult, Chunk, chunk_blocks, run_ai_pass
 from jerome.proofread.consistency import consistency_candidates
@@ -76,9 +87,15 @@ from jerome.proofread.merge import merge_candidates
 from jerome.publish.build import prepare, render
 from jerome.publish.model import PublishError
 from jerome.storage import Storage
-from jerome.translate.glossary import GlossaryEntry
+from jerome.translate.glossary import GlossaryEntry, ProposedTerm
 from jerome.translate.pass_ import TranslateChunk, TranslateItem, run_translate_pass
 from jerome.translate.tags import Decoded
+from jerome.translate.terms_pass import (
+    NO_GLOSSARY_MODEL,
+    TermsPassResult,
+    run_terms_pass,
+    terms_model,
+)
 from jerome.types import BlockText, Candidate, StyleSheet
 
 log = logging.getLogger(__name__)
@@ -190,7 +207,7 @@ class _Paid:
 
     result: AiPassResult | None = None
     billed: Billed | None = None
-    calls: list[Billed] = field(default_factory=list)  # a translate chunk's billed calls
+    calls: list[Billed] = field(default_factory=list)  # a translate or glossary chunk's calls
     deps: WorkerDeps | None = None  # what the chunk ran with: prices a failed call
 
     def clear(self) -> None:
@@ -213,8 +230,9 @@ class _Plan:
     local_only: bool
     style: StyleSheet  # the book's; on a translated book, the target language's
     policy: AutoApplyPolicy
-    chunks: list[Chunk] | list[TranslateChunk] = field(default_factory=list)
-    source_style: StyleSheet | None = None  # translate jobs: the source book's
+    # a glossary job's chunk is a list of source texts
+    chunks: list[Chunk] | list[TranslateChunk] | list[list[str]] = field(default_factory=list)
+    source_style: StyleSheet | None = None  # translate and glossary jobs: the source book's
     learned: LearnedRules = frozenset()  # learned words for the style's language
     attempts: int = 0  # the task's failed attempts before this one
     glossary: tuple[GlossaryEntry, ...] = ()  # translate jobs: the book's active terms
@@ -302,6 +320,9 @@ def _start(sf: SessionFactory, task_id: int, deps: WorkerDeps) -> _Plan | None:
             plan.chunks = translation_chunks(s, job.book_id, task.chapter_id)
             plan.source_style = get_style_sheet(s, book.source_book_id)
             plan.glossary = active_entries(s, job.book_id)
+        elif task.kind == "chapter" and job.type == "glossary":
+            plan.chunks = glossary_chunks(s, job.book_id, task.chapter_id)
+            plan.source_style = get_style_sheet(s, book.source_book_id)
         elif task.kind == "chapter":
             texts = block_texts(s, job.book_id, task.chapter_id, proofreadable_only=True)
             plan.chunks = attach_sources(s, book, chunk_blocks(texts))
@@ -456,6 +477,8 @@ def _run_chunk(
     """Run one chunk. False means the task should stop (another worker got ahead)."""
     if plan.job_type == "translate":
         return _run_translate_chunk(sf, task_id, plan, chunk, index, deps, paid)
+    if plan.job_type == "glossary":
+        return _run_glossary_chunk(sf, task_id, plan, chunk, index, deps, paid)
     candidates: list[Candidate] = []
     dropped = refusals = skipped = lt_skipped = 0
     if "languagetool" in plan.passes and plan.local_only and deps.lt.hosted:
@@ -682,6 +705,80 @@ def _run_translate_chunk(
     return True
 
 
+def _terms_call(
+    plan: _Plan,
+    texts: list[str],
+    known: list[str],
+    provider,
+    cfg: PassConfig,
+    paid: _Paid,
+) -> TermsPassResult:
+    """The model call of a glossary chunk. Its bill goes to ``paid.calls`` before anything
+    can raise, so a refused or unusable reply is still on the books."""
+    source = plan.source_style
+    assert source is not None
+    try:
+        res = run_terms_pass(texts, source, plan.style, known, provider, cfg.model, cfg.effort)
+    except BilledError as exc:
+        billed = billed_from(exc)
+        if billed is not None:
+            paid.calls.append(billed)
+        raise
+    paid.calls.append(Billed(res.result.usage, res.result.model, res.result.provider))
+    return res
+
+
+def _run_glossary_chunk(
+    sf: SessionFactory,
+    task_id: int,
+    plan: _Plan,
+    texts: list[str],
+    index: int,
+    deps: WorkerDeps,
+    paid: _Paid,
+) -> bool:
+    """Run one glossary chunk; see the module docstring. False means the task should stop."""
+    with sf() as s:  # a short read: nothing is held open during the model call
+        known = [t.source for t in list_terms(s, plan.book_id)]
+    chosen = terms_model(deps.registry, local_only=plan.local_only)
+    if chosen is None:
+        raise Conflict(NO_GLOSSARY_MODEL)
+    provider, cfg, _ = chosen
+    configured = cfg.model  # the model set for the pass terms_model named
+    found: list[ProposedTerm] = []
+    dropped = refusals = unusable = 0
+    try:
+        res = _terms_call(plan, texts, known, provider, cfg, paid)
+    except ModelRefusal:
+        refusals = 1
+    except ModelOutputError:
+        if plan.attempts + 1 < MAX_ATTEMPTS:
+            raise  # billed; the task is tried again
+        log.warning("glossary chunk reply unusable on the last attempt; skipping the chunk")
+        unusable = 1
+    else:
+        found, dropped = res.terms, res.dropped
+
+    note = None
+    with sf() as s:
+        job, task = _lock_job_task(s, plan.job_id, task_id)
+        for billed in paid.calls:
+            _usage_row(s, job, billed, deps.registry, configured, "glossary")
+        if task.chunks_done != index:
+            s.commit()  # another worker committed this chunk; keep only the spend
+            return False
+        suggested = add_suggestions(s, plan.book_id, found, actor=job.created_by)
+        job.stats = _bump(
+            job.stats, suggested=suggested, dropped=dropped, refusals=refusals, unusable=unusable
+        )
+        task.chunks_done = index + 1
+        if task.chunks_done >= len(plan.chunks):
+            note = _complete_task(s, job, task, deps)
+        s.commit()
+    _send(note, deps)
+    return True
+
+
 def _complete_task(s: Session, job: Job, task: JobTask, deps: WorkerDeps) -> Notification | None:
     """Mark the task done. The caller holds the job row lock, so two workers finishing the
     last two tasks cannot both miss that every task is done."""
@@ -780,7 +877,13 @@ def _fail_at_once(sf: SessionFactory, task_id: int, plan: _Plan, message: str, d
     _send(note, deps)
 
 
-_PASS_OF_JOB = {"translate": "translate", "import": "ocr"}
+_PASS_OF_JOB = {"translate": "translate", "import": "ocr", "glossary": "glossary"}
+
+
+def _glossary_configured(registry: Registry, local_only: bool) -> str:
+    """The model set for the pass that chooses a glossary job's model (``terms_model``)."""
+    chosen = terms_model(registry, local_only=local_only)
+    return "" if chosen is None else chosen[1].model
 
 
 def _record_failure(
@@ -799,6 +902,9 @@ def _record_failure(
             from jerome.pdfimport.job import configured_ocr_model
 
             configured = configured_ocr_model(pricing.registry)
+        elif job.type == "glossary":
+            book = s.get(Book, job.book_id)
+            configured = _glossary_configured(pricing.registry, book.local_only)
         for billed in bills:  # the model calls were billed: keep their spend on the books
             _usage_row(s, job, billed, pricing.registry, configured, pass_name)
         task.attempts += 1
