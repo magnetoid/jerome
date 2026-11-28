@@ -242,7 +242,7 @@ def estimate_translation(session: Session, registry: Registry, book_id: int) -> 
 
 
 GLOSSARY_OUTPUT_LOW = 600  # output tokens per call assumed for the low bound
-GLOSSARY_OUTPUT_HIGH = 1500  # and for the high bound
+GLOSSARY_OUTPUT_HIGH = 4000  # and for the high bound
 
 
 def _source_chapters(session: Session, book_id: int) -> dict[int, int]:

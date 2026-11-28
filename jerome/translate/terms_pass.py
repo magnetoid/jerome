@@ -141,7 +141,7 @@ def run_terms_pass(
     the model made it up."""
     system, user = build_terms_request(source, target, texts, known)
     result = provider.complete(
-        model=model, system=system, user=user, schema=TERMS_SCHEMA, max_tokens=4000, effort=effort
+        model=model, system=system, user=user, schema=TERMS_SCHEMA, max_tokens=16000, effort=effort
     )
     data = result.data
     if not isinstance(data, dict) or not isinstance(data.get("terms"), list):

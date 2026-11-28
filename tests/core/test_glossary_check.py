@@ -3,6 +3,7 @@
 import pytest
 from sqlalchemy import select
 
+import jerome.core.glossary as core_glossary
 from jerome.core.glossary import check
 from jerome.core.suggestions import decide
 from jerome.errors import Conflict
@@ -89,6 +90,23 @@ def test_misses_come_in_book_order_and_stop_at_the_limit(session, tmp_storage):
     result = check(session, book.id, limit=2)
     assert result["total"] == 3
     assert [m["block_id"] for m in result["misses"]] == [b.id for b in blocks[:2]]
+
+
+def test_each_term_is_matched_once(session, tmp_storage, monkeypatch):
+    book = translated(session, tmp_storage, ["The Warden met Ilse.", "Ilse left."])
+    add(session, book, "Warden", "Hüter")
+    add(session, book, "Ilse", "Ilse")
+    set_translations(session, book, ["Der Wächter traf Ilse.", "Sie ging."])
+    matched = []
+    original = core_glossary.matching_blocks
+
+    def counting(term, *args, **kwargs):
+        matched.append(term)
+        return original(term, *args, **kwargs)
+
+    monkeypatch.setattr(core_glossary, "matching_blocks", counting)
+    assert check(session, book.id)["total"] == 2
+    assert sorted(matched) == ["Ilse", "Warden"]
 
 
 def test_check_is_refused_on_a_book_that_is_not_a_translation(session, tmp_storage):

@@ -66,7 +66,7 @@ def test_terms_are_normalised_and_checked():
     assert r.terms == [ProposedTerm("The Warden", "Der Hüter", "title", "The guard of the gate.")]
     assert r.dropped == 4
     call = provider.calls[0]
-    assert call["schema"] == TERMS_SCHEMA and call["max_tokens"] == 4000
+    assert call["schema"] == TERMS_SCHEMA and call["max_tokens"] == 16000
     assert call["model"] == "m" and call["effort"] == "low"
     assert r.result.usage == provider.usage
 

@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from jerome.core.books import ensure_imported, get_book
-from jerome.core.glossary import translation_book
+from jerome.core.glossary import MAX_TERMS, has_room, translation_book
 from jerome.core.translation import ensure_not_source
 from jerome.errors import Conflict, NotFound
 from jerome.jobs.estimate import (
@@ -176,6 +176,8 @@ def create_glossary_job(
     chapters = glossary_chapter_ids(session, book_id)
     if not chapters:
         raise Conflict(f"book {book_id} has no source text to find glossary terms in")
+    if not has_room(session, book_id):
+        raise Conflict(f"the glossary already holds {MAX_TERMS} terms, the most a book can have")
     if (conflict := _active_conflict(session, book_id)) is not None:
         raise conflict
     estimate = estimate_glossary(session, registry, book_id)

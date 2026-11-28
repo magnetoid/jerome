@@ -1,9 +1,18 @@
 import time
+import unicodedata
 
 import pytest
 
 from jerome.documents.model import PLACEHOLDER
 from jerome.translate.glossary import LoweredTexts, matching_blocks, normalise, occurs, plain
+
+
+def nfc(text: str) -> str:
+    return unicodedata.normalize("NFC", text)
+
+
+def nfd(text: str) -> str:
+    return unicodedata.normalize("NFD", text)
 
 
 @pytest.mark.parametrize(
@@ -25,6 +34,18 @@ from jerome.translate.glossary import LoweredTexts, matching_blocks, normalise, 
         ("Dr. No", "Then Dr. No arrived.", "source", True),
         ("C++", "written in C++ long ago", "source", True),
         ("Dr. No", "Then Dr, No arrived.", "source", False),
+        # A typographic apostrophe matches a straight one, in either direction, on either side.
+        ("King's Landing", "They rode to King\u2019s Landing.", "source", True),
+        ("King\u2019s Landing", "They rode to King's Landing.", "source", True),
+        ("O'Brien", "Frau O\u2019Brien kam.", "target", True),
+        ("O\u2019Brien", "Frau O'Brien kam.", "target", True),
+        ("O'Brien", "Then O\u02bcBrien spoke.", "source", True),
+        ("O\u2018Brien", "Then O'Brien spoke.", "source", True),
+        # A composed letter matches the same letter decomposed, in either direction.
+        (nfc("Hüter"), nfd("die Macht des Hüters"), "target", True),
+        (nfd("Hüter"), nfc("die Macht des Hüters"), "target", True),
+        (nfc("Hüter"), nfd("Der Hüter sprach."), "source", True),
+        (nfd("Hüter"), nfc("Der Hüter sprach."), "source", True),
     ],
 )
 def test_occurs(term, text, side, expected):
@@ -43,6 +64,13 @@ def test_normalise_trims_and_collapses_whitespace():
 def test_matching_blocks_gives_each_block_once_in_order():
     texts = ["The Warden and the Warden.", "No one.", "A warden? No: the Warden's."]
     assert matching_blocks("Warden", texts, LoweredTexts.of(texts), side="source") == [0, 2]
+
+
+def test_matching_blocks_folds_apostrophes_and_composition():
+    texts = ["King\u2019s Landing burned.", "No one.", nfd("Der Hüter sprach."), "King's Landing."]
+    lowered = LoweredTexts.of(texts)
+    assert matching_blocks("King's Landing", texts, lowered, side="source") == [0, 3]
+    assert matching_blocks(nfc("Hüter"), texts, lowered, side="source") == [2]
 
 
 def test_matching_blocks_is_fast_on_a_whole_book():

@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select, update
 
 from jerome.core.books import import_book
-from jerome.core.glossary import add_suggestions, add_term, list_terms
+from jerome.core.glossary import MAX_TERMS, add_suggestions, add_term, list_terms
 from jerome.documents.model import PLACEHOLDER
 from jerome.errors import Conflict
 from jerome.jobs.estimate import estimate_glossary
@@ -125,7 +125,8 @@ def test_one_task_per_chapter_whose_source_has_text(session_factory, tmp_storage
     )
     t = imported(session_factory, tmp_storage, data=data, filename="b.epub")
     blank_source(session_factory, t, 1)
-    reg = registry_for(test_settings, FakeProvider([]))
+    provider = FakeProvider([proposer(), proposer()])
+    reg = registry_for(test_settings, provider)
     job_id = start(session_factory, reg, t)
 
     first, _, third = chapter_ids(session_factory, t)  # the translated book's chapters
@@ -134,6 +135,12 @@ def test_one_task_per_chapter_whose_source_has_text(session_factory, tmp_storage
     job = job_row(session_factory, job_id)
     assert (job.type, job.passes, job.status) == ("glossary", ["glossary"], "queued")
     assert job.estimate["chapter_chunks"] == {str(first): 1, str(third): 1}
+
+    drain(session_factory, deps_for(reg))  # the blank chapter has no task to hold the job up
+    assert job_row(session_factory, job_id).status == "completed"
+    assert [k.status for k in tasks_of(session_factory, job_id)] == ["done", "done"]
+    assert len(provider.calls) == 2
+    assert sorted(r.source for r in terms(session_factory, t)) == ["Mira", "Warden"]
 
 
 def test_terms_are_stored_as_suggestions_and_the_job_completes(
@@ -273,7 +280,7 @@ def test_estimate_glossary(session_factory, tmp_storage, test_settings):
     price = reg.price("claude-opus-5-5")
     assert est.chapter_chunks == {first: 3, second: 1} and est.chunks == 4
     assert list(est.per_pass) == ["glossary"] and est.total == est.per_pass["glossary"]
-    assert est.per_pass["glossary"].high == 4 * cost(price, Usage(1000, 1500))
+    assert est.per_pass["glossary"].high == 4 * cost(price, Usage(1000, 4000))
     cached = cost(price, Usage(0, 600, cache_read_tokens=1000))  # the system part is cached
     assert est.per_pass["glossary"].low == cost(price, Usage(1000, 600)) + 3 * cached
 
@@ -336,3 +343,41 @@ def test_the_limit_stops_storing(session_factory, tmp_storage, test_settings):
     assert len(sources) == 500 and sources - {f"Term {i}" for i in range(499)} == {"Warden"}
     job = job_row(session_factory, job_id)
     assert job.status == "completed" and job.stats["suggested"] == 1
+
+
+def fill(sf, book_id, n):
+    """Give the book ``n`` suggested filler terms."""
+    with sf() as s:
+        filler = [ProposedTerm(f"Term {i}", f"Begriff {i}", "term", None) for i in range(n)]
+        assert add_suggestions(s, book_id, filler, actor="a") == n
+        s.commit()
+
+
+def test_a_full_glossary_buys_no_more_calls(session_factory, tmp_storage, test_settings):
+    data = make_epub(
+        [("One", ["The Warden spoke."]), ("Two", ["Mira stayed."]), ("Three", ["Lantern Hall."])]
+    )
+    t = imported(session_factory, tmp_storage, data=data, filename="b.epub")
+    fill(session_factory, t, MAX_TERMS - 1)
+    provider = FakeProvider([proposer(), proposer(), proposer()])
+    reg = registry_for(test_settings, provider)
+    job_id = start(session_factory, reg, t)
+    drain(session_factory, deps_for(reg))
+
+    assert len(provider.calls) == 1  # chapter One fills the glossary; Two and Three are skipped
+    job = job_row(session_factory, job_id)
+    assert job.status == "completed"
+    assert job.stats["suggested"] == 1 and job.stats["skipped_full"] == 2
+    assert [k.status for k in tasks_of(session_factory, job_id)] == ["done"] * 3
+    usage = usage_rows(session_factory, job_id)
+    assert [u.pass_name for u in usage] == ["glossary"]
+    assert job.cost_actual == CALL_COST  # the skipped chunks billed nothing
+
+
+def test_no_job_on_a_full_glossary(session_factory, tmp_storage, test_settings):
+    t = imported(session_factory, tmp_storage, data=make_docx(["The Warden spoke."]))
+    fill(session_factory, t, MAX_TERMS)
+    reg = registry_for(test_settings, FakeProvider([]))
+    with session_factory() as s:
+        with pytest.raises(Conflict, match="already holds 500 terms, the most a book can have"):
+            create_glossary_job(s, reg, t, max_cost=Decimal(1), callback_url=None, actor="a")

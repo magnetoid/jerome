@@ -45,6 +45,7 @@ __all__ = [
     "check",
     "copy_terms",
     "delete_term",
+    "has_room",
     "list_terms",
     "occurrences",
     "translation_book",
@@ -72,6 +73,11 @@ def _locked_book(session: Session, book_id: int) -> Book:
 def _count(session: Session, book_id: int) -> int:
     stmt = select(func.count()).select_from(GlossaryTerm).where(GlossaryTerm.book_id == book_id)
     return session.scalar(stmt) or 0
+
+
+def has_room(session: Session, book_id: int) -> bool:
+    """Whether the book's glossary can take one more term (it holds fewer than MAX_TERMS)."""
+    return _count(session, book_id) < MAX_TERMS
 
 
 def _check_text(field: str, value: str, *, limit: int, required: bool) -> str:
@@ -182,9 +188,8 @@ def check(session: Session, book_id: int, *, limit: int = 200) -> dict[str, Any]
     )
     texts = [source_texts[r.source_block_id] for r in done]
     lowered = LoweredTexts.of(texts)
-    candidates = {
-        i for t in terms for i in matching_blocks(t.source, texts, lowered, side="source")
-    }
+    found = {t.id: matching_blocks(t.source, texts, lowered, side="source") for t in terms}
+    candidates = {i for blocks in found.values() for i in blocks}
     decided: dict[int, list[Suggestion]] = {}
     stmt = select(Suggestion).where(
         Suggestion.block_id.in_([done[i].id for i in candidates]),
@@ -195,7 +200,7 @@ def check(session: Session, book_id: int, *, limit: int = 200) -> dict[str, Any]
     current = {i: text_with_changes(done[i].text, decided.get(done[i].id, ())) for i in candidates}
     misses = []
     for term in terms:
-        for i in matching_blocks(term.source, texts, lowered, side="source"):
+        for i in found[term.id]:
             if not occurs(term.target, current[i], side="target"):
                 misses.append((i, term))
     misses.sort(key=lambda m: m[0])  # stable: terms are already in source order

@@ -4,9 +4,13 @@ A term matches at a word start and may carry up to three more letters (an inflec
 "Warden" finds "Wardens", "Hüter" finds "Hütern"), but not a longer word ("Wardenship").
 Words of a term are separated by any whitespace. On the source side an uppercase letter in
 the term makes the match case-sensitive; on the target side it never is.
+
+Term and text are compared folded (``_fold``): Unicode NFC, and a typographic apostrophe
+(’ ʼ ‘) read as a straight one. Only the comparison is folded; no stored or returned text is.
 """
 
 import re
+import unicodedata
 from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -54,6 +58,14 @@ def plain(text: str) -> str:
     return text.replace(PLACEHOLDER, "")
 
 
+_APOSTROPHES = str.maketrans({"\u2019": "'", "\u02bc": "'", "\u2018": "'"})
+
+
+def _fold(text: str) -> str:
+    """The form term and text are compared in: NFC, with straight apostrophes."""
+    return unicodedata.normalize("NFC", text).translate(_APOSTROPHES)
+
+
 @lru_cache(maxsize=2048)
 def _pattern(term: str, ignore_case: bool) -> re.Pattern[str]:
     words = r"\s+".join(re.escape(w) for w in term.split())
@@ -65,9 +77,10 @@ def _ignores_case(term: str, side: Side) -> bool:
 
 
 def occurs(term: str, text: str, *, side: Side) -> bool:
+    term = _fold(term)
     if not term.split():
         return False
-    return _pattern(term, _ignores_case(term, side)).search(plain(text)) is not None
+    return _pattern(term, _ignores_case(term, side)).search(_fold(plain(text))) is not None
 
 
 @dataclass(frozen=True)
@@ -80,7 +93,7 @@ class LoweredTexts:
 
     @classmethod
     def of(cls, texts: Sequence[str]) -> "LoweredTexts":
-        lowered = [plain(t).lower() for t in texts]
+        lowered = [_fold(plain(t)).lower() for t in texts]
         starts = [0, *accumulate(len(t) + 1 for t in lowered)][:-1]
         return cls("\n".join(lowered), tuple(starts))
 
@@ -89,7 +102,7 @@ def matching_blocks(
     term: str, texts: Sequence[str], lowered: LoweredTexts, *, side: Side
 ) -> list[int]:
     """Indexes into ``texts`` of the texts the term occurs in, in order."""
-    words = term.lower().split()
+    words = _fold(term).lower().split()
     if not words:
         return []
     first = words[0]

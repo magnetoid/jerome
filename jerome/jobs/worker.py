@@ -27,7 +27,9 @@ its bill goes to ``paid.calls`` at once, then one locked write records the usage
 ``glossary``), stores the proposed terms as suggestions (``add_suggestions``) and advances
 the task. A refused chunk is skipped at once; a chunk whose reply is unusable is retried as a
 task and skipped on the task's last attempt. Both store nothing and are counted in the job's
-stats; neither fails the job. The job never changes the project's stage.
+stats; neither fails the job. Once the glossary is full a chunk makes no call at all: its
+locked write only advances the task and counts it as ``skipped_full``. The job never changes
+the project's stage.
 
 An import job (``Job.type == "import"``) runs its ``import_*`` tasks in
 ``jerome.pdfimport.job``; its model calls are recorded with pass name ``ocr``.
@@ -53,7 +55,7 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from jerome.core.auto_apply import AutoApplyPolicy, apply_clear_cut, get_policy
 from jerome.core.books import block_texts
-from jerome.core.glossary import active_entries, add_suggestions, list_terms
+from jerome.core.glossary import active_entries, add_suggestions, has_room, list_terms
 from jerome.core.learned_words import rules_for
 from jerome.core.style_sheets import get_style_sheet
 from jerome.core.suggestions import add_candidates
@@ -739,25 +741,30 @@ def _run_glossary_chunk(
 ) -> bool:
     """Run one glossary chunk; see the module docstring. False means the task should stop."""
     with sf() as s:  # a short read: nothing is held open during the model call
-        known = [t.source for t in list_terms(s, plan.book_id)]
-    chosen = terms_model(deps.registry, local_only=plan.local_only)
-    if chosen is None:
-        raise Conflict(NO_GLOSSARY_MODEL)
-    provider, cfg, _ = chosen
-    configured = cfg.model  # the model set for the pass terms_model named
+        room = has_room(s, plan.book_id)
+        known = [t.source for t in list_terms(s, plan.book_id)] if room else []
     found: list[ProposedTerm] = []
-    dropped = refusals = unusable = 0
-    try:
-        res = _terms_call(plan, texts, known, provider, cfg, paid)
-    except ModelRefusal:
-        refusals = 1
-    except ModelOutputError:
-        if plan.attempts + 1 < MAX_ATTEMPTS:
-            raise  # billed; the task is tried again
-        log.warning("glossary chunk reply unusable on the last attempt; skipping the chunk")
-        unusable = 1
+    dropped = refusals = unusable = skipped_full = 0
+    configured = ""
+    if not room:  # nothing the model proposed could be stored: buy nothing
+        skipped_full = 1
     else:
-        found, dropped = res.terms, res.dropped
+        chosen = terms_model(deps.registry, local_only=plan.local_only)
+        if chosen is None:
+            raise Conflict(NO_GLOSSARY_MODEL)
+        provider, cfg, _ = chosen
+        configured = cfg.model  # the model set for the pass terms_model named
+        try:
+            res = _terms_call(plan, texts, known, provider, cfg, paid)
+        except ModelRefusal:
+            refusals = 1
+        except ModelOutputError:
+            if plan.attempts + 1 < MAX_ATTEMPTS:
+                raise  # billed; the task is tried again
+            log.warning("glossary chunk reply unusable on the last attempt; skipping the chunk")
+            unusable = 1
+        else:
+            found, dropped = res.terms, res.dropped
 
     note = None
     with sf() as s:
@@ -769,7 +776,12 @@ def _run_glossary_chunk(
             return False
         suggested = add_suggestions(s, plan.book_id, found, actor=job.created_by)
         job.stats = _bump(
-            job.stats, suggested=suggested, dropped=dropped, refusals=refusals, unusable=unusable
+            job.stats,
+            suggested=suggested,
+            dropped=dropped,
+            refusals=refusals,
+            unusable=unusable,
+            skipped_full=skipped_full,
         )
         task.chunks_done = index + 1
         if task.chunks_done >= len(plan.chunks):

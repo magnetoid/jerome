@@ -191,6 +191,21 @@ def test_create_glossary_job(client, auth, translated_id):
     assert again.status_code == 409
 
 
+def test_create_glossary_job_on_a_full_glossary_is_409(client, auth, session, translated_id):
+    from jerome.core.glossary import MAX_TERMS, add_suggestions
+    from jerome.translate.glossary import ProposedTerm
+
+    filler = [ProposedTerm(f"Term {i}", f"Begriff {i}", "term", None) for i in range(MAX_TERMS)]
+    add_suggestions(session, translated_id, filler, actor="ann")
+    r = client.post(
+        f"/v1/books/{translated_id}/jobs",
+        json={"type": "glossary", "max_cost": "2"},
+        headers=auth,
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"] == "the glossary already holds 500 terms, the most a book can have"
+
+
 def test_create_glossary_job_requires_max_cost_422(client, auth, translated_id):
     for body in ({"type": "glossary"}, {"type": "glossary", "max_cost": 0}):
         r = client.post(f"/v1/books/{translated_id}/jobs", json=body, headers=auth)
