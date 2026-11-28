@@ -81,7 +81,7 @@ export default function GlossaryTab({ project }: { project: Project }) {
         <Suggestions bookId={bookId} terms={suggestions} />
         <Terms bookId={bookId} terms={inUse} adding={adding} onCloseAdd={() => setAdding(false)} />
       </div>
-      <GlossaryCheck project={project} />
+      <GlossaryCheck project={project} translationService={glossary.data.translation_service} />
     </div>
   );
 }

@@ -452,6 +452,20 @@ describe("translate + proofread projects", () => {
     expect(await screen.findByText(/Translation stopped because something went wrong/)).toBeInTheDocument();
   });
 
+  it("a running glossary proposal does not stand in for the failed translation", async () => {
+    const failed = job({
+      id: 8, type: "translate", passes: ["translate"], status: "failed",
+      tasks: [{ id: 2, kind: "chapter", chapter_id: 12, status: "failed", chunks_done: 1, chunks_total: 6, attempts: 3, error: "model overloaded" }],
+    });
+    const proposal = job({ id: 9, type: "glossary", passes: ["glossary"], status: "running", chapter_ids: [], tasks: [] });
+    pageApi({ ...books, "GET /v1/books/1/jobs": () => json(200, [proposal, failed]) },
+      translateProject({ stage: "needs_attention", active_job: activeJob({ type: "glossary", status: "running" }) }));
+    renderPage();
+    expect(await screen.findByText(/Translation stopped because something went wrong/)).toBeInTheDocument();
+    expect(screen.getByText(/model overloaded/)).toBeInTheDocument();
+    expect(screen.queryByText(/Glossary proposal stopped/)).not.toBeInTheDocument();
+  });
+
   it("export is disabled with the reason while blocks are flagged, and enabled once none are pending or flagged", async () => {
     let counts: Record<string, number> = { done: 37, flagged: 2, kept: 1 };
     pageApi({

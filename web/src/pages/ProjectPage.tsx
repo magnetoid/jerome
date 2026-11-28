@@ -60,8 +60,12 @@ function MainPanel({ project, format, onOpenGlossary }: { project: Project; form
       return project.active_job
         ? <ProgressPanel bookId={id} jobId={project.active_job.id} />
         : <p className="text-sm text-muted-foreground">Starting…</p>;
-    case "needs_attention":
-      return <AttentionPanel bookId={id} activeJobId={project.active_job?.id ?? null} />;
+    case "needs_attention": {
+      // A glossary proposal can hold the slot while the stage still points at the review job
+      // that failed: then the panel shows that job (the latest review job), not the proposal.
+      const active = project.active_job;
+      return <AttentionPanel bookId={id} activeJobId={active && active.type !== "glossary" ? active.id : null} />;
+    }
     default:
       return <SummaryPanel project={project} />;
   }

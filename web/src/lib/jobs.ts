@@ -7,17 +7,19 @@ export const FREE_PASSES: Passes = ["languagetool"];
 
 const FINISHED: Record<string, string> = { "epub-book": "Finished EPUB", "pdf-book": "Finished PDF" };
 
-export function passesLabel(passes: string[]): string {
+/** What the Jobs table calls a job. */
+export function passesLabel(passes: string[], type?: string): string {
+  if (type === "glossary") return "Glossary proposal";
   if (passes.includes("translate")) return "Translation";
   if (FINISHED[passes[0]]) return FINISHED[passes[0]];
   return passes.includes("ai") ? "AI + LanguageTool" : "Free check";
 }
 
-/** "Translation", "Proofreading", "Glossary suggestions" or "Finished EPUB"/"Finished PDF", for copy that names what a job does. */
+/** "Translation", "Proofreading", "Glossary proposal" or "Finished EPUB"/"Finished PDF", for copy that names what a job does. */
 export function jobNoun(j: { type: string; passes?: string[] }): string {
   if (j.type === "translate") return "Translation";
   if (j.type === "import") return "PDF import";
-  if (j.type === "glossary") return "Glossary suggestions";
+  if (j.type === "glossary") return "Glossary proposal";
   if (j.type === "publish") return FINISHED[j.passes?.[0] ?? ""] ?? "Finished file";
   return "Proofreading";
 }
@@ -92,6 +94,8 @@ export interface Job {
   stats: {
     auto_applied?: number; file?: string; warnings?: string[];
     pages?: number; pages_done?: number; awaiting_estimate?: boolean;
+    /** A glossary job's passages whose reply was unusable, and those the model refused. */
+    unusable?: number; refusals?: number;
   } & Record<string, unknown>;
   created_at: string;
   finished_at: string | null;

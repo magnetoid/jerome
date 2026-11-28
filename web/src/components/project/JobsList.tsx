@@ -29,7 +29,7 @@ export default function JobsList({ jobs }: { jobs: UseQueryResult<Job[]> }) {
               <Fragment key={j.id}>
                 <TableRow>
                   <TableCell>{new Date(j.created_at).toLocaleString()}</TableCell>
-                  <TableCell>{passesLabel(j.passes)}</TableCell>
+                  <TableCell>{passesLabel(j.passes, j.type)}</TableCell>
                   <TableCell>{STATUS_LABELS[j.status] ?? j.status}</TableCell>
                   <TableCell>{j.type === "publish" ? "" : `${money(j.cost_actual)} of ${money(j.max_cost)}`}</TableCell>
                   <TableCell>{j.stats.auto_applied ?? ""}</TableCell>

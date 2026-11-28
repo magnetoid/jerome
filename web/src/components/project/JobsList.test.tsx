@@ -34,6 +34,16 @@ describe("JobsList", () => {
   });
 });
 
+describe("JobsList labels", () => {
+  it("names a glossary job a glossary proposal", () => {
+    const proposal = job({ id: 33, type: "glossary", status: "completed", passes: ["glossary"], chapter_ids: [] });
+    renderApp(<JobsList jobs={query([proposal])} />);
+    const row = screen.getAllByRole("row")[1];
+    expect(row).toHaveTextContent("Glossary proposal");
+    expect(row).not.toHaveTextContent("Free check");
+  });
+});
+
 describe("JobsList cancel", () => {
   afterEach(() => vi.unstubAllGlobals());
 

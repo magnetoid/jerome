@@ -1,7 +1,8 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
-import { chaptersKey, detailOf, type Chapter } from "@/lib/jobs";
+import { chaptersKey, detailOf, translationKey, type Chapter } from "@/lib/jobs";
 import { glossaryCheckKey, plural } from "@/lib/glossary";
 import { PROJECTS_KEY, type Project } from "@/hooks/useProjects";
 import Loading from "@/components/Loading";
@@ -24,8 +25,14 @@ interface CheckResult {
 
 const CARD = "rounded-xl border bg-card p-5 shadow-xs";
 
+interface Props {
+  project: Project;
+  /** A translation service translates the book: it cannot be asked to use the glossary. */
+  translationService: boolean;
+}
+
 /** The translated paragraphs whose wording differs from the glossary, grouped by term. */
-export function GlossaryCheck({ project }: { project: Project }) {
+export function GlossaryCheck({ project, translationService }: Props) {
   const bookId = String(project.id);
   const client = useQueryClient();
   const translated = (project.translation?.done ?? 0) + (project.translation?.kept ?? 0) > 0;
@@ -39,13 +46,34 @@ export function GlossaryCheck({ project }: { project: Project }) {
     queryFn: () => apiFetch<Chapter[]>(`/v1/books/${bookId}/chapters`),
     enabled: translated,
   });
+  // Each Translate again is a paid call: a paragraph stays busy until its own call settles,
+  // whatever else is clicked meanwhile. A paragraph listed under two terms is one block.
+  const [busy, setBusy] = useState<ReadonlySet<number>>(new Set());
+  const [failed, setFailed] = useState<ReadonlyMap<number, string>>(new Map());
   const again = useMutation({
     mutationFn: (blockId: number) => apiFetch(`/v1/blocks/${blockId}/translate`, { method: "POST" }),
-    onSettled: () => {
+    onSuccess: () => void client.invalidateQueries({ queryKey: translationKey(bookId) }),
+    onError: (e, blockId) => setFailed((m) => new Map(m).set(blockId, detailOf(e))),
+    onSettled: (_data, _error, blockId) => {
+      setBusy((b) => {
+        const next = new Set(b);
+        next.delete(blockId);
+        return next;
+      });
       void client.invalidateQueries({ queryKey: glossaryCheckKey(bookId) });
       void client.invalidateQueries({ queryKey: PROJECTS_KEY });
     },
   });
+  const translateAgain = (blockId: number) => {
+    if (busy.has(blockId)) return;
+    setBusy((b) => new Set(b).add(blockId));
+    setFailed((m) => {
+      const next = new Map(m);
+      next.delete(blockId);
+      return next;
+    });
+    again.mutate(blockId);
+  };
 
   if (!translated) return null;
   if (check.isPending) {
@@ -85,13 +113,19 @@ export function GlossaryCheck({ project }: { project: Project }) {
           {total > misses.length && (
             <p className="text-sm text-muted-foreground">Showing the first {misses.length} of {total}</p>
           )}
+          {translationService && (
+            <p className="text-sm text-muted-foreground">
+              A translation service cannot be asked to use the glossary, so these paragraphs are not offered to
+              translate again.
+            </p>
+          )}
           {[...groups.values()].map((g) => (
             <div key={g.term.id} className="space-y-2">
               <h3 className="font-display text-lg">{g.term.source} → {g.term.target}</h3>
               <ul className="space-y-3">
                 {g.misses.map((m) => {
-                  const busy = again.isPending && again.variables === m.block_id;
-                  const failed = again.isError && again.variables === m.block_id;
+                  const waiting = busy.has(m.block_id);
+                  const failure = failed.get(m.block_id);
                   return (
                     <li key={m.block_id} className="space-y-2 rounded-md border p-3">
                       <p className="text-xs text-muted-foreground">{chapterName(m.chapter_id)}</p>
@@ -100,9 +134,11 @@ export function GlossaryCheck({ project }: { project: Project }) {
                       </p>
                       <p lang={project.variant} className="font-display text-sm whitespace-pre-wrap">{m.text}</p>
                       <div className="flex flex-wrap items-center gap-3">
-                        <Button size="sm" variant="outline" disabled={busy} onClick={() => again.mutate(m.block_id)}>
-                          {busy ? "Translating…" : "Translate again"}
-                        </Button>
+                        {!translationService && (
+                          <Button size="sm" variant="outline" disabled={waiting} onClick={() => translateAgain(m.block_id)}>
+                            {waiting ? "Translating…" : "Translate again"}
+                          </Button>
+                        )}
                         <Link
                           to={`/projects/${bookId}/preview/${m.chapter_id}`}
                           className="text-sm text-muted-foreground underline underline-offset-4"
@@ -110,7 +146,7 @@ export function GlossaryCheck({ project }: { project: Project }) {
                           Preview chapter
                         </Link>
                       </div>
-                      {failed && <p role="alert" className="text-sm text-destructive">{detailOf(again.error)}</p>}
+                      {failure && <p role="alert" className="text-sm text-destructive">{failure}</p>}
                     </li>
                   );
                 })}

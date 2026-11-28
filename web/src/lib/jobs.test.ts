@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { jobNoun, latestGlossaryJob, latestReviewJob, type Job } from "@/lib/jobs";
+import { jobNoun, latestGlossaryJob, latestReviewJob, passesLabel, type Job } from "@/lib/jobs";
 import { job } from "@/components/project/fixtures";
 
 const jobs = [
@@ -9,8 +9,13 @@ const jobs = [
 ] as unknown as Job[];
 
 describe("glossary jobs", () => {
-  it("jobNoun names the suggestions", () => {
-    expect(jobNoun({ type: "glossary" })).toBe("Glossary suggestions");
+  it("jobNoun names the proposal", () => {
+    expect(jobNoun({ type: "glossary" })).toBe("Glossary proposal");
+  });
+
+  it("passesLabel names the proposal, not a free check", () => {
+    expect(passesLabel(["glossary"], "glossary")).toBe("Glossary proposal");
+    expect(passesLabel(["languagetool"], "proofread")).toBe("Free check");
   });
 
   it("latestReviewJob skips a glossary job", () => {

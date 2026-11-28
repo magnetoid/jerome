@@ -342,7 +342,7 @@ describe("GlossaryTab", () => {
       }, paused);
       renderPage();
       await openTab();
-      expect(await screen.findByText(/Glossary suggestions paused at its cost limit/)).toBeInTheDocument();
+      expect(await screen.findByText(/Glossary proposal paused at its cost limit/)).toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: "Resume" }));
       await waitFor(() => expect(callsTo(f, "POST", "/v1/jobs/9/resume")).toHaveLength(1));
     });
@@ -353,15 +353,83 @@ describe("GlossaryTab", () => {
       });
       renderPage();
       await openTab();
-      expect(await screen.findByText(/Glossary suggestions stopped because something went wrong/)).toBeInTheDocument();
+      expect(await screen.findByText(/Glossary proposal stopped because something went wrong/)).toBeInTheDocument();
+    });
+
+    it("says so when the last proposal was cancelled", async () => {
+      glossaryApi({ "GET /v1/books/1/jobs": () => json(200, [glossaryJob({ status: "cancelled", tasks: [] })]) });
+      renderPage();
+      await openTab();
+      expect(await screen.findByText(/Glossary proposal was cancelled/)).toBeInTheDocument();
     });
 
     it("says nothing about an earlier proposal that finished", async () => {
-      glossaryApi({ "GET /v1/books/1/jobs": () => json(200, [glossaryJob({ status: "completed", tasks: [] })]) });
+      const f = glossaryApi({
+        "GET /v1/books/1/jobs": () =>
+          json(200, [glossaryJob({ status: "completed", stats: { unusable: 0, refusals: 0 }, tasks: [] })]),
+      });
       renderPage();
       await openTab();
       await screen.findByText("2 terms");
-      expect(screen.queryByText(/Glossary suggestions/)).not.toBeInTheDocument();
+      await waitFor(() => expect(callsTo(f, "GET", "/v1/books/1/jobs").length).toBeGreaterThan(0));
+      expect(screen.queryByText(/Glossary proposal|could not be read/)).not.toBeInTheDocument();
+    });
+
+    it.each([
+      [{ unusable: 2, refusals: 1 }, "3 passages could not be read by the AI, so their terms are missing."],
+      [{ unusable: 0, refusals: 1 }, "1 passage could not be read by the AI, so its terms are missing."],
+    ])("says how many passages a finished proposal could not read (%o)", async (stats, line) => {
+      glossaryApi({ "GET /v1/books/1/jobs": () => json(200, [glossaryJob({ status: "completed", stats, tasks: [] })]) });
+      renderPage();
+      await openTab();
+      expect(await screen.findByText(line)).toBeInTheDocument();
+    });
+
+    it("says nothing of an older proposal's unread passages while a newer one runs", async () => {
+      const f = glossaryApi({
+        "GET /v1/books/1/jobs": () => json(200, [
+          glossaryJob({ id: 10, status: "running", tasks: [] }),
+          glossaryJob({ status: "completed", stats: { unusable: 2, refusals: 0 }, tasks: [] }),
+        ]),
+      }, translateProject({ active_job: activeJob({ id: 10, type: "glossary", status: "running" }) }));
+      renderPage();
+      await openTab();
+      await screen.findByRole("progressbar", { name: "Suggesting glossary terms" });
+      await waitFor(() => expect(callsTo(f, "GET", "/v1/books/1/jobs").length).toBeGreaterThan(0));
+      expect(screen.queryByText(/could not be read by the AI/)).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["queued", "queued"],
+      ["running", "running"],
+      ["paused", "paused_cost_cap"],
+    ])("cancels a %s proposal after asking, then refreshes the project, jobs and glossary", async (_, status) => {
+      const f = glossaryApi({
+        "GET /v1/books/1/jobs": () => json(200, [glossaryJob({ status, tasks: [] })]),
+        "POST /v1/jobs/9/cancel": () => json(200, glossaryJob({ status: "cancelled", tasks: [] })),
+      }, translateProject({ active_job: activeJob({ type: "glossary", status }) }));
+      renderPage();
+      await openTab();
+      await screen.findByText("2 terms");
+      await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+      const dialog = await screen.findByRole("alertdialog");
+      expect(dialog).toHaveTextContent("Cancel glossary proposal?");
+      expect(callsTo(f, "POST", "/v1/jobs/9/cancel")).toHaveLength(0);
+      const reads = () => ["/v1/projects", "/v1/books/1/jobs", "/v1/books/1/glossary"].map((p) => callsTo(f, "GET", p).length);
+      const before = reads();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Cancel glossary proposal" }));
+      await waitFor(() => expect(callsTo(f, "POST", "/v1/jobs/9/cancel")).toHaveLength(1));
+      await waitFor(() => reads().forEach((n, i) => expect(n).toBeGreaterThan(before[i])));
+    });
+
+    it("shows a refused cancel beside the proposal", async () => {
+      glossaryApi({ "POST /v1/jobs/9/cancel": () => json(409, { detail: "job 9 is already completed" }) }, running());
+      renderPage();
+      await openTab();
+      await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+      const dialog = await screen.findByRole("alertdialog");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Cancel glossary proposal" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("job 9 is already completed");
     });
   });
 
@@ -401,6 +469,57 @@ describe("GlossaryTab", () => {
       await userEvent.click(within(item).getByRole("button", { name: "Translate again" }));
       await waitFor(() => expect(callsTo(f, "POST", "/v1/blocks/501/translate")).toHaveLength(1));
       await waitFor(() => expect(callsTo(f, "GET", "/v1/books/1/glossary/check").length).toBeGreaterThan(before));
+    });
+
+    it("keeps a paragraph's Translate again disabled until its own call settles", async () => {
+      const underTwoTerms = {
+        total: 3,
+        misses: [
+          miss(501, 11, 7, "lighthouse", "Leuchtturm"),
+          { ...miss(501, 11, 8, "Captain Hale", "Kapitän Hale"), source_text: "The lighthouse stood there." },
+          miss(502, 12, 7, "lighthouse", "Leuchtturm"),
+        ],
+      };
+      const f = checkApi({
+        "GET /v1/books/1/glossary/check": () => json(200, underTwoTerms),
+        "POST /v1/blocks/501/translate": () => new Promise<Response>(() => {}),
+        "POST /v1/blocks/502/translate": () => json(200, { id: 502, chapter_id: 12, text: "x", translation_status: "done" }),
+      });
+      renderPage();
+      await openTab();
+      const same = (await screen.findAllByText("Der Turm stand dort (501).")).map((p) => p.closest("li")!);
+      expect(same).toHaveLength(2);
+      await userEvent.click(within(same[0]).getByRole("button", { name: "Translate again" }));
+      // Listed under two terms, it is still one paragraph: both wait for the one call.
+      for (const item of same) expect(within(item).getByRole("button", { name: "Translating…" })).toBeDisabled();
+      const other = screen.getByText("Der Turm stand dort (502).").closest("li")!;
+      await userEvent.click(within(other).getByRole("button", { name: "Translate again" }));
+      await waitFor(() => expect(callsTo(f, "POST", "/v1/blocks/502/translate")).toHaveLength(1));
+      await waitFor(() => expect(within(other).getByRole("button", { name: "Translate again" })).toBeEnabled());
+      for (const item of same) expect(within(item).getByRole("button", { name: "Translating…" })).toBeDisabled();
+      expect(callsTo(f, "POST", "/v1/blocks/501/translate")).toHaveLength(1);
+    });
+
+    it("refreshes the translation's state after translating a paragraph again", async () => {
+      const f = checkApi({ "POST /v1/blocks/501/translate": () => json(200, { id: 501, chapter_id: 11, text: "x", translation_status: "done" }) });
+      const { client } = renderPage();
+      const invalidate = vi.spyOn(client, "invalidateQueries");
+      await openTab();
+      const item = (await screen.findByText("Der Turm stand dort (501).")).closest("li")!;
+      await userEvent.click(within(item).getByRole("button", { name: "Translate again" }));
+      await waitFor(() => expect(callsTo(f, "POST", "/v1/blocks/501/translate")).toHaveLength(1));
+      await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["translation", "1"] }));
+    });
+
+    it("offers no Translate again on a book a translation service translates", async () => {
+      checkApi({ "GET /v1/books/1/glossary": () => json(200, { ...GLOSSARY, translation_service: true }) });
+      renderPage();
+      await openTab();
+      const heading = await screen.findByRole("heading", { name: "Check against the glossary" });
+      const section = heading.closest("section")!;
+      expect(within(section).getByText("2 paragraphs use another wording")).toBeInTheDocument();
+      expect(within(section).queryByRole("button", { name: "Translate again" })).not.toBeInTheDocument();
+      expect(within(section).getAllByText(/translation service cannot be asked to use the glossary/i)).toHaveLength(1);
     });
 
     it("shows why a paragraph cannot be translated again", async () => {

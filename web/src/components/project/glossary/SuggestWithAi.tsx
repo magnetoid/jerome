@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
-import { detailOf, jobsKey, latestGlossaryJob, type Job } from "@/lib/jobs";
+import { detailOf, jobNoun, jobsKey, latestGlossaryJob, type Job } from "@/lib/jobs";
+import { invalidateGlossary } from "@/lib/glossary";
 import { money } from "@/lib/format";
 import { PROJECTS_KEY, isProgressing, type Project } from "@/hooks/useProjects";
 import { useBookJobs } from "@/hooks/useBookJobs";
@@ -14,6 +15,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import AttentionPanel from "@/components/project/AttentionPanel";
+import CancelJob from "@/components/project/CancelJob";
 
 interface Estimate {
   chunks: number;
@@ -108,13 +110,25 @@ export function SuggestWithAi({ project }: { project: Project }) {
   );
 }
 
+/** The passages a finished proposal could not use (unusable or refused replies), in words; null for none. */
+function unreadPassages(job: Job): string | null {
+  const n = (job.stats.unusable ?? 0) + (job.stats.refusals ?? 0);
+  if (n <= 0) return null;
+  return n === 1
+    ? "1 passage could not be read by the AI, so its terms are missing."
+    : `${n} passages could not be read by the AI, so their terms are missing.`;
+}
+
 /**
  * Where the glossary proposal stands: a progress line while it runs, the attention panel when it
- * paused or last failed. With `onOpenGlossary` (the Overview) it shows only a running or paused
- * proposal, with a link to the tab.
+ * paused or last failed, and on the tab a Cancel for a queued, running or paused one (a proposal
+ * whose worker died stays running and holds the book). After a finished proposal it says how
+ * many passages the AI could not read. With `onOpenGlossary` (the Overview) it shows only a
+ * running or paused proposal, with a link to the tab.
  */
 export function GlossaryJobStatus({ project, onOpenGlossary }: { project: Project; onOpenGlossary?: () => void }) {
   const bookId = String(project.id);
+  const client = useQueryClient();
   const jobs = useBookJobs(bookId, project.active_job);
   const active = project.active_job?.type === "glossary" ? project.active_job : null;
 
@@ -122,6 +136,14 @@ export function GlossaryJobStatus({ project, onOpenGlossary }: { project: Projec
     const pct = active.chapters_total > 0 ? (active.chapters_done / active.chapters_total) * 100 : 0;
     const link = onOpenGlossary && (
       <Button variant="link" size="sm" className="h-auto p-0" onClick={onOpenGlossary}>Open the glossary</Button>
+    );
+    const cancel = !onOpenGlossary && (
+      <CancelJob
+        bookId={bookId}
+        jobId={active.id}
+        noun={jobNoun(active).toLowerCase()}
+        onCancelled={() => void invalidateGlossary(client, bookId)}
+      />
     );
     if (isProgressing(project)) {
       return (
@@ -136,6 +158,7 @@ export function GlossaryJobStatus({ project, onOpenGlossary }: { project: Projec
             <span>Suggesting glossary terms · {money(active.cost_actual)} of {money(active.max_cost)}</span>
             {link}
           </p>
+          {cancel}
         </div>
       );
     }
@@ -148,11 +171,21 @@ export function GlossaryJobStatus({ project, onOpenGlossary }: { project: Projec
       );
     }
     const job = jobs.data?.find((j) => String(j.id) === String(active.id));
-    return job ? <AttentionPanel bookId={bookId} activeJobId={null} job={job} /> : null;
+    return (
+      <div className="space-y-4">
+        {job && <AttentionPanel bookId={bookId} activeJobId={null} job={job} />}
+        {cancel}
+      </div>
+    );
   }
 
   const last = latestGlossaryJob(jobs.data);
-  if (onOpenGlossary || project.active_job !== null || !last) return null;
+  if (onOpenGlossary || !last) return null;
+  if (last.status === "completed") {
+    const unread = unreadPassages(last);
+    return unread ? <p className="text-sm text-amber-900 dark:text-amber-200">{unread}</p> : null;
+  }
+  if (project.active_job !== null) return null;
   if (last.status !== "failed" && last.status !== "cancelled") return null;
   return <AttentionPanel bookId={bookId} activeJobId={null} job={last} />;
 }
