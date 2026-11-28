@@ -20,6 +20,7 @@ import FinishedFiles from "@/components/project/FinishedFiles";
 import ReviewUpload from "@/components/project/ReviewUpload";
 import ImportPanel from "@/components/project/ImportPanel";
 import SettingsTab from "@/components/project/SettingsTab";
+import GlossaryTab from "@/components/project/GlossaryTab";
 import TranslationPanel, { FlaggedParagraphs, SourceBookLink } from "@/components/project/TranslationPanel";
 import { PROJECTS_KEY, useProjects, type Project } from "@/hooks/useProjects";
 import { useBookJobs } from "@/hooks/useBookJobs";
@@ -159,6 +160,7 @@ export default function ProjectPage() {
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="settings">Settings</TabsTrigger>
+          {project.work === "translate" && <TabsTrigger value="glossary">Glossary</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="overview" className="space-y-6 pt-4">
@@ -202,6 +204,12 @@ export default function ProjectPage() {
         <TabsContent value="settings" className="pt-4">
           <SettingsTab bookId={id} />
         </TabsContent>
+
+        {project.work === "translate" && (
+          <TabsContent value="glossary" className="pt-4">
+            <GlossaryTab project={project} />
+          </TabsContent>
+        )}
       </Tabs>
 
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
