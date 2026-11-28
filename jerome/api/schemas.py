@@ -84,6 +84,59 @@ class StyleSheetUpdate(BaseModel):
     ignore_words: list[str] | None = None
 
 
+class GlossaryTermIn(BaseModel):
+    """The text limits and the kind are checked by the glossary, so a bad value is refused
+    the same way over REST and MCP."""
+
+    source: str
+    target: str
+    note: str | None = None
+    kind: str = "term"
+
+
+class GlossaryTermPatch(BaseModel):
+    """Any of the fields; one left out stays as it is (``note`` null clears the note)."""
+
+    source: str | None = None
+    target: str | None = None
+    note: str | None = None
+    kind: str | None = None
+    status: str | None = None
+
+    @field_validator("source", "target", "kind", "status")
+    @classmethod
+    def _not_null(cls, v: str | None) -> str | None:
+        if v is None:
+            raise ValueError("cannot be null")
+        return v
+
+
+class GlossaryCopyIn(BaseModel):
+    from_book_id: int
+
+
+class GlossaryTermOut(BaseModel):
+    id: int
+    book_id: int
+    source: str
+    target: str
+    note: str | None
+    kind: str
+    status: str
+    origin: str
+    occurrences: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class GlossaryOut(BaseModel):
+    terms: list[GlossaryTermOut]
+    active: int
+    suggested: int
+    limit: int
+    translation_service: bool
+
+
 class SuggestionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

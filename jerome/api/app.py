@@ -14,6 +14,7 @@ from jerome.api import (
     routes_books,
     routes_exports,
     routes_feedback,
+    routes_glossary,
     routes_jobs,
     routes_preview,
     routes_projects,
@@ -117,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes_jobs.router, prefix="/v1", dependencies=auth)
     app.include_router(routes_publish.router, prefix="/v1", dependencies=auth)
     app.include_router(routes_translation.router, prefix="/v1", dependencies=auth)
+    app.include_router(routes_glossary.router, prefix="/v1", dependencies=auth)
     app.include_router(routes_text.router, prefix="/v1", dependencies=auth)
     app.include_router(routes_users.router, prefix="/v1", dependencies=auth)
     app.include_router(routes_settings.router, prefix="/v1", dependencies=auth)

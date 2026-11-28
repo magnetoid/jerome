@@ -22,7 +22,7 @@ def _given(**kwargs: Any) -> dict[str, Any]:
     return {k: v for k, v in kwargs.items() if v is not None}
 
 
-JobType = Literal["proofread", "translate"]
+JobType = Literal["proofread", "translate", "glossary"]
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -37,9 +37,10 @@ def estimate_job(
     (languagetool, ai, consistency); `chapters` (ids from `list_chapters`) defaults to
     every chapter marked proofread. With `type` `translate`, it estimates translating a
     translated book's untranslated paragraphs instead (`passes` and `chapters` are
-    ignored). Returns the chunk count and low/high cost per pass and in total, in USD as
-    strings: the same JSON as POST /v1/books/{id}/estimate. Call this before `start_job`
-    and choose its `max_cost` from the high total."""
+    ignored); with `glossary`, what proposing glossary terms from the source book would cost
+    (the same ignored arguments). Returns the chunk count and low/high cost per pass and in
+    total, in USD as strings: the same JSON as POST /v1/books/{id}/estimate. Call this
+    before `start_job` and choose its `max_cost` from the high total."""
 
     def body(c: ToolContext) -> dict[str, Any]:
         request = EstimateIn(type=type, **_given(passes=passes, chapters=chapters))
@@ -81,7 +82,8 @@ def start_job(
     type: JobType = "proofread",
 ) -> dict[str, Any]:
     """Start a proofreading job on a book. This runs paid model work: call `estimate_job`
-    first with the same `passes` and `chapters` (and `type`), and set `max_cost` (USD, more
+    first with the same `passes` and `chapters` (and `type`; `suggest_glossary` is the
+    shorter way to start a `glossary` job), and set `max_cost` (USD, more
     than 0, up to 4 decimal places) to at least its high total; the job pauses when it
     reaches the cap (`resume_job` can raise it). `book_id` from `list_books`; `passes` and
     `chapters` as in `estimate_job`; `callback_url` (http or https) gets a POST when the job
