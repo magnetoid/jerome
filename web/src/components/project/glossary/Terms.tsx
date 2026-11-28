@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
 import { detailOf } from "@/lib/jobs";
 import { invalidateGlossary, KIND_LABELS, type GlossaryTerm, type TermKind } from "@/lib/glossary";
@@ -24,7 +23,7 @@ function KindSelect({ value, onChange, label, id }: { value: TermKind; onChange:
   );
 }
 
-function AddForm({ bookId }: { bookId: string }) {
+function AddForm({ bookId, onClose }: { bookId: string; onClose: () => void }) {
   const client = useQueryClient();
   const [source, setSource] = useState("");
   const [target, setTarget] = useState("");
@@ -47,7 +46,7 @@ function AddForm({ bookId }: { bookId: string }) {
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
           <Label htmlFor="glossary-source">Source</Label>
-          <Input id="glossary-source" value={source} onChange={(e) => setSource(e.target.value)} maxLength={200} />
+          <Input id="glossary-source" autoFocus value={source} onChange={(e) => setSource(e.target.value)} maxLength={200} />
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="glossary-target">Translation</Label>
@@ -63,7 +62,10 @@ function AddForm({ bookId }: { bookId: string }) {
         </div>
       </div>
       {add.isError && <p role="alert" className="text-sm text-destructive">{detailOf(add.error)}</p>}
-      <Button type="submit" disabled={add.isPending || !source.trim() || !target.trim()}>Add term</Button>
+      <div className="flex gap-2">
+        <Button type="submit" disabled={add.isPending || !source.trim() || !target.trim()}>Add term</Button>
+        <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+      </div>
     </form>
   );
 }
@@ -138,18 +140,20 @@ function TermRow({ term, bookId, onDelete }: { term: GlossaryTerm; bookId: strin
 }
 
 /** The terms in use (active), with adding, editing in place and deleting. */
-export default function Terms({ bookId, terms }: { bookId: string; terms: GlossaryTerm[] }) {
+export default function Terms({
+  bookId, terms, adding, onCloseAdd,
+}: { bookId: string; terms: GlossaryTerm[]; adding: boolean; onCloseAdd: () => void }) {
   const client = useQueryClient();
   const [deleting, setDeleting] = useState<GlossaryTerm | null>(null);
   const remove = useMutation({
     mutationFn: (id: number) => apiFetch(`/v1/glossary-terms/${id}`, { method: "DELETE" }),
-    onError: (e) => toast.error(detailOf(e)),
     onSettled: () => invalidateGlossary(client, bookId),
   });
 
   return (
     <section className="space-y-4" aria-labelledby="h-terms">
       <h2 id="h-terms" className="font-display text-xl">Terms</h2>
+      {adding && <AddForm bookId={bookId} onClose={onCloseAdd} />}
       {terms.length > 0 && (
         <Table>
           <TableHeader>
@@ -166,9 +170,8 @@ export default function Terms({ bookId, terms }: { bookId: string; terms: Glossa
           </TableBody>
         </Table>
       )}
-      <AddForm bookId={bookId} />
 
-      <AlertDialog open={deleting !== null} onOpenChange={(o) => !o && setDeleting(null)}>
+      <AlertDialog open={deleting !== null} onOpenChange={(o) => { if (!o) { setDeleting(null); remove.reset(); } }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete “{deleting?.source}”?</AlertDialogTitle>
@@ -176,9 +179,18 @@ export default function Terms({ bookId, terms }: { bookId: string; terms: Glossa
               The translation will no longer be told to use “{deleting?.target}”. Paragraphs already translated stay as they are.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {remove.isError && <p role="alert" className="text-sm text-destructive">{detailOf(remove.error)}</p>}
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => deleting && remove.mutate(deleting.id)}>Delete</AlertDialogAction>
+            <AlertDialogAction
+              disabled={remove.isPending}
+              onClick={(e) => {
+                e.preventDefault();
+                if (deleting) remove.mutate(deleting.id, { onSuccess: () => setDeleting(null) });
+              }}
+            >
+              Delete
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

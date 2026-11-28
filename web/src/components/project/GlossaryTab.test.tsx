@@ -43,9 +43,10 @@ describe("GlossaryTab", () => {
     const f = glossaryApi({ "POST /v1/books/1/glossary/terms": () => json(201, GLOSSARY.terms[1]) });
     renderPage();
     await openTab();
+    await userEvent.click(await screen.findByRole("button", { name: "Add term" }));
     await userEvent.type(await screen.findByLabelText("Source"), "  skerry ");
     await userEvent.type(screen.getByLabelText("Translation"), "Schäre");
-    await userEvent.click(screen.getByRole("button", { name: "Add term" }));
+    await userEvent.click(within(screen.getByRole("form", { name: "Add term" })).getByRole("button", { name: "Add term" }));
     await waitFor(() => expect(callsTo(f, "POST", "/v1/books/1/glossary/terms")).toHaveLength(1));
     expect(bodyOf(callsTo(f, "POST", "/v1/books/1/glossary/terms")[0])).toEqual({
       source: "skerry", target: "Schäre", note: null, kind: "term",
@@ -57,9 +58,10 @@ describe("GlossaryTab", () => {
     glossaryApi({ "POST /v1/books/1/glossary/terms": () => json(409, { detail: "“skerry” is already in the glossary" }) });
     renderPage();
     await openTab();
+    await userEvent.click(await screen.findByRole("button", { name: "Add term" }));
     await userEvent.type(await screen.findByLabelText("Source"), "skerry");
     await userEvent.type(screen.getByLabelText("Translation"), "Schäre");
-    await userEvent.click(screen.getByRole("button", { name: "Add term" }));
+    await userEvent.click(within(screen.getByRole("form", { name: "Add term" })).getByRole("button", { name: "Add term" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("“skerry” is already in the glossary");
   });
 
@@ -172,5 +174,61 @@ describe("GlossaryTab", () => {
     renderPage();
     await openTab();
     expect(await screen.findByText(/translation service/i)).toBeInTheDocument();
+  });
+
+  it("shows a suggestion's note", async () => {
+    const terms = GLOSSARY.terms.map((t) => (t.id === 9 ? { ...t, note: "the port official" } : t));
+    glossaryApi({ "GET /v1/books/1/glossary": () => json(200, { ...GLOSSARY, terms }) });
+    renderPage();
+    await openTab();
+    expect(await screen.findByText("the port official")).toBeInTheDocument();
+  });
+
+  it("shows a failed accept inside that suggestion", async () => {
+    glossaryApi({ "PATCH /v1/glossary-terms/9": () => json(409, { detail: "“Harbour Master” is already here" }) });
+    renderPage();
+    await openTab();
+    await userEvent.click(await screen.findByRole("button", { name: "Accept Harbour Master" }));
+    const item = screen.getByLabelText("Translation of Harbour Master").closest("li")!;
+    expect(await within(item).findByRole("alert")).toHaveTextContent("“Harbour Master” is already here");
+  });
+
+  it("shows a failed reject inside that suggestion", async () => {
+    glossaryApi({ "DELETE /v1/glossary-terms/9": () => json(409, { detail: "cannot reject now" }) });
+    renderPage();
+    await openTab();
+    await userEvent.click(await screen.findByRole("button", { name: "Reject Harbour Master" }));
+    const item = screen.getByLabelText("Translation of Harbour Master").closest("li")!;
+    expect(await within(item).findByRole("alert")).toHaveTextContent("cannot reject now");
+  });
+
+  it("shows a failed accept all next to the button", async () => {
+    glossaryApi({ "POST /v1/books/1/glossary/accept-all": () => json(409, { detail: "a job is running" }) });
+    renderPage();
+    await openTab();
+    await userEvent.click(await screen.findByRole("button", { name: "Accept all" }));
+    const section = screen.getByRole("heading", { name: "Suggestions" }).closest("section")!;
+    expect(await within(section).findByRole("alert")).toHaveTextContent("a job is running");
+  });
+
+  it("shows a failed delete inside the dialog", async () => {
+    glossaryApi({ "DELETE /v1/glossary-terms/7": () => json(409, { detail: "a job is running" }) });
+    renderPage();
+    await openTab();
+    await userEvent.click(await screen.findByRole("button", { name: "Delete lighthouse" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("a job is running");
+  });
+
+  it("reveals the add form from the top row with focus on Source, and Cancel hides it", async () => {
+    glossaryApi();
+    renderPage();
+    await openTab();
+    expect(screen.queryByLabelText("Source")).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Add term" }));
+    expect(screen.getByLabelText("Source")).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Source")).not.toBeInTheDocument();
   });
 });

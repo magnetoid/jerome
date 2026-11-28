@@ -18,15 +18,14 @@ function Suggestion({ term, bookId }: { term: GlossaryTerm; bookId: string }) {
         method: "PATCH",
         json: target.trim() === term.target ? { status: "active" } : { target, status: "active" },
       }),
-    onError: (e) => toast.error(detailOf(e)),
     onSettled: settle,
   });
   const reject = useMutation({
     mutationFn: () => apiFetch(`/v1/glossary-terms/${term.id}`, { method: "DELETE" }),
-    onError: (e) => toast.error(detailOf(e)),
     onSettled: settle,
   });
   const busy = accept.isPending || reject.isPending;
+  const failure = accept.error ?? reject.error;
 
   return (
     <li className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
@@ -36,7 +35,9 @@ function Suggestion({ term, bookId }: { term: GlossaryTerm; bookId: string }) {
           <Badge variant="outline">{KIND_LABELS[term.kind] ?? term.kind}</Badge>
           <span>Used {term.occurrences}×</span>
         </div>
+        {term.note && <p className="mt-1 text-sm text-muted-foreground">{term.note}</p>}
       </div>
+      <span aria-hidden="true" className="text-muted-foreground">→</span>
       <Input
         className="w-56 max-w-full flex-1 font-display"
         aria-label={`Translation of ${term.source}`}
@@ -51,6 +52,7 @@ function Suggestion({ term, bookId }: { term: GlossaryTerm; bookId: string }) {
           Reject
         </Button>
       </div>
+      {failure && <p role="alert" className="basis-full text-sm text-destructive">{detailOf(failure)}</p>}
     </li>
   );
 }
@@ -61,7 +63,6 @@ export default function Suggestions({ bookId, terms }: { bookId: string; terms: 
   const acceptAll = useMutation({
     mutationFn: () => apiFetch<{ accepted: number }>(`/v1/books/${bookId}/glossary/accept-all`, { method: "POST" }),
     onSuccess: (r) => toast.success(`Accepted ${plural(r.accepted, "term", "terms")}`),
-    onError: (e) => toast.error(detailOf(e)),
     onSettled: () => invalidateGlossary(client, bookId),
   });
   if (terms.length === 0) return null;
@@ -77,6 +78,7 @@ export default function Suggestions({ bookId, terms }: { bookId: string; terms: 
       <p className="text-sm text-muted-foreground">
         Proposed from the source book. They are not used in the translation until you accept them.
       </p>
+      {acceptAll.isError && <p role="alert" className="text-sm text-destructive">{detailOf(acceptAll.error)}</p>}
       <ul className="divide-y">
         {terms.map((t) => <Suggestion key={t.id} term={t} bookId={bookId} />)}
       </ul>

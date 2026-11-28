@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
 import { detailOf } from "@/lib/jobs";
 import { glossaryKey, plural, type Glossary } from "@/lib/glossary";
 import type { Project } from "@/hooks/useProjects";
 import Loading from "@/components/Loading";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import Suggestions from "./glossary/Suggestions";
 import Terms from "./glossary/Terms";
@@ -16,6 +18,7 @@ const CARD = "rounded-xl border bg-card p-5 shadow-xs";
 /** The terms a translation must keep the same way throughout the book. */
 export default function GlossaryTab({ project }: { project: Project }) {
   const bookId = String(project.id);
+  const [adding, setAdding] = useState(false);
   const glossary = useQuery({
     queryKey: glossaryKey(bookId),
     queryFn: () => apiFetch<Glossary>(`/v1/books/${bookId}/glossary`),
@@ -49,6 +52,7 @@ export default function GlossaryTab({ project }: { project: Project }) {
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <SuggestWithAi project={project} />
             <CopyDialog project={project} />
+            <Button size="sm" disabled={adding} onClick={() => setAdding(true)}>Add term</Button>
           </div>
         </div>
         {glossary.data.translation_service && (
@@ -64,7 +68,7 @@ export default function GlossaryTab({ project }: { project: Project }) {
           </p>
         )}
         <Suggestions bookId={bookId} terms={suggestions} />
-        <Terms bookId={bookId} terms={inUse} />
+        <Terms bookId={bookId} terms={inUse} adding={adding} onCloseAdd={() => setAdding(false)} />
       </div>
       <GlossaryCheck project={project} />
     </div>
