@@ -148,6 +148,7 @@ def test_patch_null_source_is_422(client, auth, tid):
 def test_patch_unknown_term_is_404(client, auth):
     r = client.patch("/v1/glossary-terms/999999", json={"target": "x"}, headers=auth)
     assert r.status_code == 404
+    assert r.json()["detail"] == "glossary term 999999 not found"
 
 
 def test_delete_term(client, auth, tid):
@@ -209,6 +210,7 @@ def test_copy_from_another_book(client, auth, session, tmp_storage, tid):
 def test_copy_unknown_book_is_404(client, auth, tid):
     r = client.post(f"/v1/books/{tid}/glossary/copy", json={"from_book_id": 999999}, headers=auth)
     assert r.status_code == 404
+    assert "999999" in r.json()["detail"]
 
 
 def test_check_with_nothing_to_check(client, auth, tid):
@@ -249,7 +251,9 @@ def test_source_book_is_409(client, auth, session, tid):
 
 
 def test_unknown_book_is_404(client, auth):
-    assert client.get("/v1/books/999999/glossary", headers=auth).status_code == 404
+    r = client.get("/v1/books/999999/glossary", headers=auth)
+    assert r.status_code == 404
+    assert r.json()["detail"] == "book 999999 not found"
 
 
 def test_translation_service_flag(client, auth, test_settings, tid):

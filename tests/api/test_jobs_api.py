@@ -192,12 +192,11 @@ def test_create_glossary_job(client, auth, translated_id):
 
 
 def test_create_glossary_job_requires_max_cost_422(client, auth, translated_id):
-    r = client.post(f"/v1/books/{translated_id}/jobs", json={"type": "glossary"}, headers=auth)
-    assert r.status_code == 422
-    r = client.post(
-        f"/v1/books/{translated_id}/jobs", json={"type": "glossary", "max_cost": 0}, headers=auth
-    )
-    assert r.status_code == 422
+    for body in ({"type": "glossary"}, {"type": "glossary", "max_cost": 0}):
+        r = client.post(f"/v1/books/{translated_id}/jobs", json=body, headers=auth)
+        assert r.status_code == 422
+        # only max_cost is at fault: "glossary" is an accepted type
+        assert {tuple(e["loc"]) for e in r.json()["detail"]} == {("body", "max_cost")}
 
 
 def test_glossary_job_on_a_proofread_book_is_409(client, auth, book):
