@@ -36,7 +36,8 @@ export function SuggestWithAi({ project }: { project: Project }) {
   const suggested = estimate.data ? String(Math.max(1, Math.ceil(Number(estimate.data.total.high)))) : "";
   const shown = limit ?? suggested;
   const maxCost = Number(shown);
-  const limitValid = shown.trim() !== "" && Number.isFinite(maxCost) && maxCost > 0;
+  // Never a paid run without the estimate on screen and a limit the owner has seen.
+  const limitValid = estimate.isSuccess && shown.trim() !== "" && Number.isFinite(maxCost) && maxCost > 0;
 
   const start = useMutation({
     mutationFn: () =>

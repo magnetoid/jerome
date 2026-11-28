@@ -37,12 +37,30 @@ interface Props {
  */
 export default function TranslationPanel({ project, format, onOpenGlossary }: Props) {
   return project.stage === "translated"
-    ? <TranslatedSummary project={project} format={format} />
+    ? <TranslatedSummary project={project} format={format} onOpenGlossary={onOpenGlossary} />
     : <TranslationStart project={project} onOpenGlossary={onOpenGlossary} />;
 }
 
 /** The glossary proposal holds the book's one job slot; nothing else can start until it is done. */
 const holdsBook = (project: Project) => project.active_job?.type === "glossary";
+
+/** Why `what` cannot start now, with a way to the Glossary tab where the proposal is dealt with. */
+function heldNote(project: Project, what: "Translation" | "Proofreading", onOpen?: () => void): ReactNode {
+  if (!holdsBook(project)) return null;
+  const paused = project.active_job?.status === "paused_cost_cap";
+  return (
+    <>
+      {paused
+        ? "The glossary proposal is paused at its cost limit. Resume or cancel it on the Glossary tab."
+        : `The glossary proposal is still running. ${what} can start when it is done.`}
+      {onOpen && (
+        <Button type="button" variant="link" size="sm" className="ml-2 h-auto p-0" onClick={onOpen}>
+          Open the glossary
+        </Button>
+      )}
+    </>
+  );
+}
 
 /** What the glossary will do for this translation: the terms used, suggestions that are not, or no glossary. */
 function GlossaryNote({ bookId, onOpen }: { bookId: string; onOpen?: () => void }) {
@@ -51,8 +69,14 @@ function GlossaryNote({ bookId, onOpen }: { bookId: string; onOpen?: () => void 
     queryFn: () => apiFetch<Glossary>(`/v1/books/${bookId}/glossary`),
   });
   const g = glossary.data;
-  // A translation service gets no glossary, so there is nothing to promise or warn about.
-  if (!g || g.translation_service) return null;
+    if (!g) return null;
+  if (g.translation_service) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        The translation service does not receive the glossary. The check afterwards still lists any wording that differs.
+      </p>
+    );
+  }
   const link = onOpen && (
     <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={onOpen}>
       Open the glossary
@@ -116,9 +140,7 @@ function TranslationStart({ project, onOpenGlossary }: { project: Project; onOpe
     },
   });
 
-  const blockedBy: ReactNode = holdsBook(project)
-    ? "The glossary proposal is still running. Translation can start when it is done."
-    : null;
+  const blockedBy = heldNote(project, "Translation", onOpenGlossary);
   const canStart = limitValid && !start.isPending && !blockedBy;
   const error = estimate.isError ? detailOf(estimate.error) : start.isError ? detailOf(start.error) : null;
   const pending = project.translation?.pending;
@@ -205,7 +227,7 @@ function UntranslatedTitles({ bookId, ids }: { bookId: string; ids: number[] }) 
   return <p className="text-sm text-muted-foreground">{names ? `${text}: ${names}.` : `${text}.`}</p>;
 }
 
-function TranslatedSummary({ project, format }: Props) {
+function TranslatedSummary({ project, format, onOpenGlossary }: Props) {
   const bookId = String(project.id);
   const state = useTranslationState(bookId);
   const counts = state.data?.counts ?? {};
@@ -231,7 +253,7 @@ function TranslatedSummary({ project, format }: Props) {
           bookId={bookId}
           openCount={project.open_count}
           flaggedCount={state.data?.flagged.length ?? 0}
-          blockedBy={holdsBook(project) && "The glossary proposal is still running. Proofreading can start when it is done."}
+          blockedBy={heldNote(project, "Proofreading", onOpenGlossary)}
         />
       </section>
     </div>

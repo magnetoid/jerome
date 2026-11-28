@@ -272,6 +272,37 @@ describe("GlossaryTab", () => {
       expect(await within(dialog).findByRole("alert")).toHaveTextContent("a job is already running");
     });
 
+    it("cannot start before the estimate has loaded", async () => {
+      const f = glossaryApi({
+        "POST /v1/books/1/estimate": (init) =>
+          JSON.parse(init.body as string).type === "glossary" ? new Promise<Response>(() => {}) : json(200, estimate()),
+      });
+      renderPage();
+      await openTab();
+      await userEvent.click(await screen.findByRole("button", { name: "Suggest with AI" }));
+      const dialog = await screen.findByRole("dialog");
+      await userEvent.type(within(dialog).getByLabelText("Cost limit (dollars)"), "5");
+      expect(within(dialog).getByRole("button", { name: "Start" })).toBeDisabled();
+      await userEvent.type(within(dialog).getByLabelText("Cost limit (dollars)"), "{Enter}");
+      expect(callsTo(f, "POST", "/v1/books/1/jobs")).toHaveLength(0);
+    });
+
+    it("cannot start after the estimate failed", async () => {
+      const f = glossaryApi({
+        "POST /v1/books/1/estimate": (init) =>
+          JSON.parse(init.body as string).type === "glossary"
+            ? json(500, { detail: "no estimate today" }) : json(200, estimate()),
+      });
+      renderPage();
+      await openTab();
+      await userEvent.click(await screen.findByRole("button", { name: "Suggest with AI" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("no estimate today");
+      await userEvent.type(within(dialog).getByLabelText("Cost limit (dollars)"), "5{Enter}");
+      expect(within(dialog).getByRole("button", { name: "Start" })).toBeDisabled();
+      expect(callsTo(f, "POST", "/v1/books/1/jobs")).toHaveLength(0);
+    });
+
     it("shows the proposal's progress while it runs", async () => {
       glossaryApi({}, running());
       renderPage();

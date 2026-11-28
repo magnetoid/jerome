@@ -197,33 +197,51 @@ describe("TranslationPanel, the glossary at the start", () => {
     expect(await screen.findByText("7 suggested terms are not accepted and will not be used.")).toBeInTheDocument();
   });
 
-  it("says nothing of terms for a translation service", async () => {
-    setUp({}, { translation_service: true, active: 0, suggested: 0 });
-    await screen.findByRole("button", { name: "Start translation" });
-    await waitFor(() => expect(screen.queryByText(/No glossary yet/)).not.toBeInTheDocument());
+  it("says that a translation service does not receive the glossary", async () => {
+    setUp({}, { translation_service: true, active: 3, suggested: 2 });
+    expect(await screen.findByText(
+      "The translation service does not receive the glossary. The check afterwards still lists any wording that differs.",
+    )).toBeInTheDocument();
+    expect(screen.queryByText(/No glossary yet|will be used|not accepted/)).not.toBeInTheDocument();
   });
 
   it("cannot start the translation while the glossary proposal holds the book", async () => {
-    setUp({ active_job: activeJob({ type: "glossary" }) });
-    expect(await screen.findByText(
+    const open = setUp({ active_job: activeJob({ type: "glossary" }) });
+    const note = (await screen.findByText(
       "The glossary proposal is still running. Translation can start when it is done.",
-    )).toBeInTheDocument();
+    )).closest("p")!;
     await waitFor(() => expect(screen.getByRole("button", { name: "Start translation" })).toBeDisabled());
+    await userEvent.click(within(note).getByRole("button", { name: "Open the glossary" }));
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the proposal is paused at its cost limit, and where to deal with it", async () => {
+    const open = setUp({ active_job: activeJob({ type: "glossary", status: "paused_cost_cap" }) });
+    const note = (await screen.findByText(
+      "The glossary proposal is paused at its cost limit. Resume or cancel it on the Glossary tab.",
+    )).closest("p")!;
+    expect(screen.getByRole("button", { name: "Start translation" })).toBeDisabled();
+    await userEvent.click(within(note).getByRole("button", { name: "Open the glossary" }));
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it("cannot start proofreading while the glossary proposal holds the book", async () => {
     pageApi({ "GET /v1/books/1/translation": () => json(200, TRANSLATION) });
+    const open = vi.fn();
     renderApp(
       <TranslationPanel
+        onOpenGlossary={open}
         project={translateProject({
           stage: "translated", translation: TRANSLATION.counts, active_job: activeJob({ type: "glossary" }),
         }) as unknown as Project}
         format="docx"
       />,
     );
-    expect(await screen.findByText(
+    const note = (await screen.findByText(
       "The glossary proposal is still running. Proofreading can start when it is done.",
-    )).toBeInTheDocument();
+    )).closest("p")!;
     expect(screen.getByRole("button", { name: "Start proofreading" })).toBeDisabled();
+    await userEvent.click(within(note).getByRole("button", { name: "Open the glossary" }));
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });
