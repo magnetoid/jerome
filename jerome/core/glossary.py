@@ -11,15 +11,25 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from jerome.core.suggestions import DECIDED, text_with_changes
 from jerome.core.translation import ensure_not_source
 from jerome.errors import Conflict, InvalidChangeError, NotFound
-from jerome.orm import GLOSSARY_KINDS, Block, Book, GlossaryTerm, StyleSheetRow
+from jerome.orm import (
+    GLOSSARY_KINDS,
+    Block,
+    Book,
+    Chapter,
+    GlossaryTerm,
+    StyleSheetRow,
+    Suggestion,
+)
 from jerome.translate.glossary import (
     GlossaryEntry,
     LoweredTexts,
     ProposedTerm,
     matching_blocks,
     normalise,
+    occurs,
 )
 
 MAX_TERMS = 500
@@ -32,6 +42,7 @@ __all__ = [
     "active_entries",
     "add_suggestions",
     "add_term",
+    "check",
     "copy_terms",
     "delete_term",
     "list_terms",
@@ -136,6 +147,71 @@ def occurrences(session: Session, book_id: int, terms: Sequence[GlossaryTerm]) -
     texts = list(session.scalars(stmt))
     lowered = LoweredTexts.of(texts)
     return {t.id: len(matching_blocks(t.source, texts, lowered, side="source")) for t in terms}
+
+
+def check(session: Session, book_id: int, *, limit: int = 200) -> dict[str, Any]:
+    """The translated paragraphs that do not use an active term's target, in book order, then
+    by the term's source; at most ``limit`` of them, with the true total beside them.
+
+    Only ``done`` paragraphs are checked, on their current text: the block's text with the
+    accepted and edited proofreading suggestions applied. Nothing is stored."""
+    translation_book(session, book_id)
+    terms = list(
+        session.scalars(
+            select(GlossaryTerm)
+            .where(GlossaryTerm.book_id == book_id, GlossaryTerm.status == "active")
+            .order_by(GlossaryTerm.source, GlossaryTerm.id)
+        )
+    )
+    if not terms:
+        return {"total": 0, "misses": []}
+    done = session.execute(
+        select(Block.id, Block.chapter_id, Block.text, Block.source_block_id)
+        .join(Chapter, Chapter.id == Block.chapter_id)
+        .where(
+            Block.book_id == book_id,
+            Block.translation_status == "done",
+            Block.source_block_id.is_not(None),
+        )
+        .order_by(Chapter.ordinal, Block.ordinal, Block.id)
+    ).all()
+    source_texts = dict(
+        session.execute(
+            select(Block.id, Block.text).where(Block.id.in_([r.source_block_id for r in done]))
+        ).all()
+    )
+    texts = [source_texts[r.source_block_id] for r in done]
+    lowered = LoweredTexts.of(texts)
+    candidates = {
+        i for t in terms for i in matching_blocks(t.source, texts, lowered, side="source")
+    }
+    decided: dict[int, list[Suggestion]] = {}
+    stmt = select(Suggestion).where(
+        Suggestion.block_id.in_([done[i].id for i in candidates]),
+        Suggestion.status.in_(DECIDED),
+    )
+    for s in session.scalars(stmt):
+        decided.setdefault(s.block_id, []).append(s)
+    current = {i: text_with_changes(done[i].text, decided.get(done[i].id, ())) for i in candidates}
+    misses = []
+    for term in terms:
+        for i in matching_blocks(term.source, texts, lowered, side="source"):
+            if not occurs(term.target, current[i], side="target"):
+                misses.append((i, term))
+    misses.sort(key=lambda m: m[0])  # stable: terms are already in source order
+    return {
+        "total": len(misses),
+        "misses": [
+            {
+                "term": {"id": t.id, "source": t.source, "target": t.target},
+                "chapter_id": done[i].chapter_id,
+                "block_id": done[i].id,
+                "source_text": texts[i],
+                "text": current[i],
+            }
+            for i, t in misses[:limit]
+        ],
+    }
 
 
 def add_term(

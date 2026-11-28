@@ -1,0 +1,97 @@
+"""The check after translating: done paragraphs that do not use an active glossary term."""
+
+import pytest
+from sqlalchemy import select
+
+from jerome.core.glossary import check
+from jerome.core.suggestions import decide
+from jerome.errors import Conflict
+from jerome.orm import Block
+from tests.core.test_glossary import add, translated
+from tests.fixtures.suggestions import add_one
+
+
+def translated_blocks(session, book):
+    return list(session.scalars(select(Block).where(Block.book_id == book.id).order_by(Block.id)))
+
+
+def set_translations(session, book, texts, status="done"):
+    blocks = translated_blocks(session, book)
+    for block, text in zip(blocks, texts, strict=True):
+        block.text = text
+        block.translation_status = status
+    session.flush()
+    return blocks
+
+
+def warden_book(session, tmp_storage, translation="Der Wächter sprach.", status="done"):
+    book = translated(session, tmp_storage, ["The Warden spoke."])
+    term = add(session, book, "Warden", "Hüter")
+    (block,) = set_translations(session, book, [translation], status)
+    return book, term, block
+
+
+def test_a_paragraph_that_uses_another_wording_is_a_miss(session, tmp_storage):
+    book, term, block = warden_book(session, tmp_storage)
+    result = check(session, book.id)
+    assert result == {
+        "total": 1,
+        "misses": [
+            {
+                "term": {"id": term.id, "source": "Warden", "target": "Hüter"},
+                "chapter_id": block.chapter_id,
+                "block_id": block.id,
+                "source_text": "The Warden spoke.",
+                "text": "Der Wächter sprach.",
+            }
+        ],
+    }
+
+
+def test_an_inflected_form_is_a_hit(session, tmp_storage):
+    book, _, _ = warden_book(session, tmp_storage, "die Worte des Hüters")
+    assert check(session, book.id) == {"total": 0, "misses": []}
+
+
+@pytest.mark.parametrize("status", ["pending", "flagged", "kept"])
+def test_only_done_paragraphs_are_checked(session, tmp_storage, status):
+    book, _, _ = warden_book(session, tmp_storage, status=status)
+    assert check(session, book.id) == {"total": 0, "misses": []}
+
+
+def test_suggested_terms_are_not_checked(session, tmp_storage):
+    book, term, _ = warden_book(session, tmp_storage)
+    term.status = "suggested"
+    session.flush()
+    assert check(session, book.id) == {"total": 0, "misses": []}
+
+
+def test_a_term_kept_as_written_is_checked_too(session, tmp_storage):
+    book = translated(session, tmp_storage, ["Ilse waited."])
+    add(session, book, "Ilse", "Ilse")
+    set_translations(session, book, ["Die Frau wartete."])
+    assert check(session, book.id)["total"] == 1
+
+
+def test_a_paragraph_fixed_in_proofreading_is_no_longer_a_miss(session, tmp_storage):
+    book, _, block = warden_book(session, tmp_storage)
+    s = add_one(session, block, 4, 11, "Wächter", "Hüter")
+    miss = check(session, book.id)["misses"]
+    assert [m["text"] for m in miss] == ["Der Wächter sprach."]
+    decide(session, s.id, "accept", actor="a")
+    assert check(session, book.id) == {"total": 0, "misses": []}
+
+
+def test_misses_come_in_book_order_and_stop_at_the_limit(session, tmp_storage):
+    book = translated(session, tmp_storage, ["The Warden one.", "The Warden two.", "The Warden 3."])
+    add(session, book, "Warden", "Hüter")
+    blocks = set_translations(session, book, ["Eins.", "Zwei.", "Drei."])
+    result = check(session, book.id, limit=2)
+    assert result["total"] == 3
+    assert [m["block_id"] for m in result["misses"]] == [b.id for b in blocks[:2]]
+
+
+def test_check_is_refused_on_a_book_that_is_not_a_translation(session, tmp_storage):
+    book = translated(session, tmp_storage)
+    with pytest.raises(Conflict):
+        check(session, book.source_book_id)
