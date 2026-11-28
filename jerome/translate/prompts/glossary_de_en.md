@@ -11,7 +11,7 @@ What to list:
 - When the passages have no such term, return an empty list.
 
 For each term:
-- `source`: the term as written in the German text, in its base form (nominative singular, uninflected).
+- `source`: the term in a form that appears in the passage: its base form (nominative singular) when the passage contains that form, otherwise the form exactly as it appears in the passage. A `source` that does not appear in the passage is discarded.
 - `target`: its translation into {target_variant}; the same as `source` when the name stays as it is.
 - `kind`: `person`, `place`, `organisation`, `title` (a title or form of address) or `term` (anything else).
 - `note`: at most one sentence on what the term is or when it applies.

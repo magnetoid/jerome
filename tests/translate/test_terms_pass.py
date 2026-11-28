@@ -120,3 +120,12 @@ def test_terms_model_prefers_the_translate_model_and_falls_back_to_ai(test_setti
     )
     assert terms_model(only_service, local_only=False) is None
     assert terms_model(both, local_only=True) is None  # neither provider is local
+
+
+@pytest.mark.parametrize(("source", "target"), [(EN, DE), (DE, EN)])
+def test_the_prompt_asks_for_a_source_that_appears_in_the_passage(source, target):
+    system, _ = build_terms_request(source, target, ["Text."], [])
+    text = system[0].text
+    assert "exactly as it appears in the passage" in text
+    assert "does not appear in the passage is discarded" in text
+    assert "uninflected" not in text
