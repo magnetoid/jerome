@@ -4,7 +4,14 @@ import unicodedata
 import pytest
 
 from jerome.documents.model import PLACEHOLDER
-from jerome.translate.glossary import LoweredTexts, matching_blocks, normalise, occurs, plain
+from jerome.translate.glossary import (
+    LoweredTexts,
+    matching_blocks,
+    normalise,
+    occurs,
+    plain,
+    spans,
+)
 
 
 def nfc(text: str) -> str:
@@ -46,6 +53,20 @@ def nfd(text: str) -> str:
         (nfd("Hüter"), nfc("die Macht des Hüters"), "target", True),
         (nfc("Hüter"), nfd("Der Hüter sprach."), "source", True),
         (nfd("Hüter"), nfc("Der Hüter sprach."), "source", True),
+        # On the target side a word before the last may swap a German adjective ending.
+        ("dunkles Haus", "im dunklen Haus", "target", True),
+        ("dunkles Haus", "ein dunkel Haus", "target", False),  # "dunk" + "el" is no ending
+        ("dunkle Haus", "im dunklem Haus", "target", True),
+        ("schwarze Katze", "mit der schwarzen Katze", "target", True),
+        ("Grauer Orden", "die Ritter des Grauen Ordens", "target", True),
+        ("dunkles Haus", "im dunklen Hof", "target", False),
+        ("Haus der Usher", "Haus des Usher", "target", False),  # "d" is too short a stem
+        # The last word keeps the stricter rule, so a name's last letters still count.
+        ("Roderich", "Roderick kam.", "target", False),
+        ("Hüter", "die Hütten", "target", False),
+        # The source side keeps the stricter rule.
+        ("Grey Order", "the Grey Ordnance", "source", False),
+        ("Warden", "The Warder spoke.", "source", False),
     ],
 )
 def test_occurs(term, text, side, expected):
@@ -82,3 +103,10 @@ def test_matching_blocks_is_fast_on_a_whole_book():
     hits = [len(matching_blocks(t, texts, lowered, side="source")) for t in terms]
     assert time.perf_counter() - began < 2.0
     assert hits[-3:] == [5000, 5000, 5000] and hits[0] == 0
+
+
+def test_spans_are_the_matches_in_the_plain_folded_text():
+    text = "Roderick Usher and Roderick."
+    assert spans("Roderick", text, side="source") == [(0, 8), (19, 27)]
+    assert spans("Roderick Usher", text, side="source") == [(0, 14)]
+    assert spans("Madeline", text, side="source") == []

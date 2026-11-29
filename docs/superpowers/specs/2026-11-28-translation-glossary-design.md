@@ -105,7 +105,15 @@ One function decides whether a term occurs in a text:
 - Case on the source side: a term that contains an uppercase letter is matched
   case-sensitively (`Order` does not match `order`); an all-lowercase term matches any casing
   (`warden` matches `Warden`).
-- On the translation side the comparison is always case-insensitive.
+- On the translation side the comparison is always case-insensitive, and a word before the
+  last that ends in `e`, `em`, `en`, `er` or `es` may take another of these endings or none,
+  as a German adjective does, with at least three letters left: `dunkles Haus` matches
+  `dunklen Haus`, and `Grauer Orden` matches `Grauen Ordens`. The last word keeps the rule
+  above, so `Roderich` does not match `Roderick`.
+- Typographic apostrophes (’ ʼ ‘) compare as `'`, and text compares in Unicode NFC.
+- In the check, a paragraph is not checked for a term whose every match in the source lies
+  inside the match of a longer active term (`Roderick` inside `Roderick Usher`); the longer
+  term is checked there instead. Occurrence counts still count every match.
 
 This is a deliberate approximation. It will miss irregular forms (umlaut plurals such as
 `Vater` → `Väter`) and will then report a miss that is not one. The check is a list to look

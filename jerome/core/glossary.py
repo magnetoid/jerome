@@ -30,6 +30,7 @@ from jerome.translate.glossary import (
     matching_blocks,
     normalise,
     occurs,
+    spans,
 )
 
 MAX_TERMS = 500
@@ -155,6 +156,20 @@ def occurrences(session: Session, book_id: int, terms: Sequence[GlossaryTerm]) -
     return {t.id: len(matching_blocks(t.source, texts, lowered, side="source")) for t in terms}
 
 
+def _only_inside_longer(term: GlossaryTerm, here: Sequence[GlossaryTerm], text: str) -> bool:
+    """Whether every match of the term's source in this source text lies inside a match of a
+    longer active term found in it too ("Roderick" inside "Roderick Usher"), which is checked
+    instead. ``here`` is the active terms found in this text."""
+    longer = [o for o in here if len(o.source) > len(term.source)]
+    if not longer:
+        return False
+    outer = [s for o in longer for s in spans(o.source, text, side="source")]
+    return all(
+        any(a <= start and end <= b and (b - a) > (end - start) for a, b in outer)
+        for start, end in spans(term.source, text, side="source")
+    )
+
+
 def check(session: Session, book_id: int, *, limit: int = 200) -> dict[str, Any]:
     """The translated paragraphs that do not use an active term's target, in book order, then
     by the term's source; at most ``limit`` of them, with the true total beside them.
@@ -198,9 +213,15 @@ def check(session: Session, book_id: int, *, limit: int = 200) -> dict[str, Any]
     for s in session.scalars(stmt):
         decided.setdefault(s.block_id, []).append(s)
     current = {i: text_with_changes(done[i].text, decided.get(done[i].id, ())) for i in candidates}
+    here: dict[int, list[GlossaryTerm]] = {}
+    for term in terms:
+        for i in found[term.id]:
+            here.setdefault(i, []).append(term)
     misses = []
     for term in terms:
         for i in found[term.id]:
+            if _only_inside_longer(term, here[i], texts[i]):
+                continue
             if not occurs(term.target, current[i], side="target"):
                 misses.append((i, term))
     misses.sort(key=lambda m: m[0])  # stable: terms are already in source order

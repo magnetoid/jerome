@@ -5,6 +5,12 @@ A term matches at a word start and may carry up to three more letters (an inflec
 Words of a term are separated by any whitespace. On the source side an uppercase letter in
 the term makes the match case-sensitive; on the target side it never is.
 
+On the target side a word before the last that ends in e, em, en, er or es may take another
+of these endings or none, as a German adjective does ("dunkles Haus" finds "dunklen Haus",
+"Grauer Orden" finds "Grauen Ordens"); at least three letters stay. The last word keeps the
+rule above, so "Roderich" never finds "Roderick". The source side keeps the stricter rule, since it
+decides which paragraphs are checked.
+
 Term and text are compared folded (``_fold``): Unicode NFC, and a typographic apostrophe
 (’ ʼ ‘) read as a straight one. Only the comparison is folded; no stored or returned text is.
 """
@@ -30,6 +36,7 @@ __all__ = [
     "normalise",
     "occurs",
     "plain",
+    "spans",
 ]
 
 
@@ -66,21 +73,45 @@ def _fold(text: str) -> str:
     return unicodedata.normalize("NFC", text).translate(_APOSTROPHES)
 
 
+_ENDINGS = ("em", "en", "er", "es", "e")  # longest first
+_ANY_ENDING = "(?:em|en|er|es|e)?"
+
+
+def _leading_target_word(word: str) -> str:
+    """A target word before the last: its ending, if it has one, may be any other."""
+    for ending in _ENDINGS:
+        stem = word[: -len(ending)]
+        if word.lower().endswith(ending) and len(stem) >= 3:
+            return re.escape(stem) + _ANY_ENDING
+    return re.escape(word)
+
+
 @lru_cache(maxsize=2048)
-def _pattern(term: str, ignore_case: bool) -> re.Pattern[str]:
-    words = r"\s+".join(re.escape(w) for w in term.split())
-    return re.compile(rf"(?<!\w){words}\w{{0,3}}(?!\w)", re.IGNORECASE if ignore_case else 0)
+def _pattern(term: str, side: Side) -> re.Pattern[str]:
+    *leading, last = term.split()
+    if side == "target":
+        leading = [_leading_target_word(w) for w in leading]
+    else:
+        leading = [re.escape(w) for w in leading]
+    words = r"\s+".join([*leading, re.escape(last)]) + r"\w{0,3}"
+    flags = re.IGNORECASE if side == "target" or term == term.lower() else 0
+    return re.compile(rf"(?<!\w){words}(?!\w)", flags)
 
 
-def _ignores_case(term: str, side: Side) -> bool:
-    return side == "target" or term == term.lower()
+def spans(term: str, text: str, *, side: Side) -> list[tuple[int, int]]:
+    """Where the term matches in the text, as (start, end) offsets into the text folded and
+    without placeholders."""
+    term = _fold(term)
+    if not term.split():
+        return []
+    return [m.span() for m in _pattern(term, side).finditer(_fold(plain(text)))]
 
 
 def occurs(term: str, text: str, *, side: Side) -> bool:
     term = _fold(term)
     if not term.split():
         return False
-    return _pattern(term, _ignores_case(term, side)).search(_fold(plain(text))) is not None
+    return _pattern(term, side).search(_fold(plain(text))) is not None
 
 
 @dataclass(frozen=True)

@@ -109,6 +109,30 @@ def test_each_term_is_matched_once(session, tmp_storage, monkeypatch):
     assert sorted(matched) == ["Ilse", "Warden"]
 
 
+def test_an_inflected_multi_word_target_is_a_hit(session, tmp_storage):
+    book = translated(session, tmp_storage, ["The dark house stood."])
+    add(session, book, "dark house", "dunkles Haus")
+    set_translations(session, book, ["Im dunklen Haus war es still."])
+    assert check(session, book.id) == {"total": 0, "misses": []}
+
+
+def test_a_term_inside_a_longer_term_is_not_checked_there(session, tmp_storage):
+    book = translated(
+        session, tmp_storage, ["Roderick Usher waited.", "Roderick Usher and Roderick."]
+    )
+    add(session, book, "Roderick", "Roderich")
+    longer = add(session, book, "Roderick Usher", "Roderick Usher")
+    blocks = set_translations(
+        session, book, ["Roderick Usher wartete.", "Roderick Usher und Roderick."]
+    )
+    result = check(session, book.id)
+    # Block one has Roderick only inside Roderick Usher; block two also has it alone.
+    assert [(m["block_id"], m["term"]["source"]) for m in result["misses"]] == [
+        (blocks[1].id, "Roderick")
+    ]
+    assert longer.status == "active"
+
+
 def test_check_is_refused_on_a_book_that_is_not_a_translation(session, tmp_storage):
     book = translated(session, tmp_storage)
     with pytest.raises(Conflict):
