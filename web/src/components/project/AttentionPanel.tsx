@@ -15,20 +15,22 @@ interface Props {
   bookId: string;
   /** The project's active (paused) job, if the list reports one. */
   activeJobId: number | string | null;
+  /** A job to show as it is: no job is fetched then. */
+  job?: Job;
 }
 
-export default function AttentionPanel({ bookId, activeJobId }: Props) {
+export default function AttentionPanel({ bookId, activeJobId, job: given }: Props) {
   const client = useQueryClient();
   // A paused job is the project's active job; otherwise the latest job explains what happened.
   const jobs = useQuery({
     queryKey: jobsKey(bookId),
     queryFn: () => apiFetch<Job[]>(`/v1/books/${bookId}/jobs`),
-    enabled: activeJobId === null,
+    enabled: given === undefined && activeJobId === null,
   });
   const active = useQuery({
     queryKey: jobKey(activeJobId ?? "none"),
     queryFn: () => apiFetch<Job>(`/v1/jobs/${activeJobId}`),
-    enabled: activeJobId !== null,
+    enabled: given === undefined && activeJobId !== null,
   });
   const chapters = useQuery({
     queryKey: chaptersKey(bookId),
@@ -37,7 +39,7 @@ export default function AttentionPanel({ bookId, activeJobId }: Props) {
   const [raised, setRaised] = useState("");
 
   const source = activeJobId !== null ? active : jobs;
-  const job = activeJobId !== null ? active.data : latestReviewJob(jobs.data);
+  const job = given ?? (activeJobId !== null ? active.data : latestReviewJob(jobs.data));
 
   const resume = useMutation({
     mutationFn: () => {
@@ -52,8 +54,8 @@ export default function AttentionPanel({ bookId, activeJobId }: Props) {
     },
   });
 
-  if (source.isPending) return <Loading />;
-  if (source.isError) return <p role="alert" className="text-sm text-destructive">{detailOf(source.error)}</p>;
+  if (given === undefined && source.isPending) return <Loading />;
+  if (given === undefined && source.isError) return <p role="alert" className="text-sm text-destructive">{detailOf(source.error)}</p>;
   if (!job) return <p className="text-sm">Something needs your attention, but no job was found.</p>;
 
   const failed = job.tasks.filter((t) => t.status === "failed");

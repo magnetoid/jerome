@@ -16,6 +16,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy import (
@@ -474,6 +475,39 @@ class LearnedWord(Base):
     book_id: Mapped[int | None] = mapped_column(ForeignKey("books.id", ondelete="SET NULL"))
     created_by: Mapped[str] = mapped_column(String)
     created_at: Mapped[datetime] = _ts()
+
+
+GLOSSARY_KINDS = ("person", "place", "organisation", "title", "term")
+GLOSSARY_STATUSES = ("suggested", "active")
+GLOSSARY_ORIGINS = ("manual", "ai", "copied")
+
+
+class GlossaryTerm(Base):
+    """One term of a translated book's glossary: ``source`` is how it is written in the
+    source book, ``target`` how the translation must write it. A suggestion (from the AI)
+    is not used until a reviewer makes it active."""
+
+    __tablename__ = "glossary_terms"
+    __table_args__ = (
+        CheckConstraint(_in("kind", GLOSSARY_KINDS), name="ck_glossary_terms_kind"),
+        CheckConstraint(_in("status", GLOSSARY_STATUSES), name="ck_glossary_terms_status"),
+        CheckConstraint(_in("origin", GLOSSARY_ORIGINS), name="ck_glossary_terms_origin"),
+        UniqueConstraint("book_id", "source", name="uq_glossary_terms_book_source"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    book_id: Mapped[int] = mapped_column(ForeignKey("books.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String)
+    target: Mapped[str] = mapped_column(String)
+    note: Mapped[str | None] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String, server_default="term")
+    status: Mapped[str] = mapped_column(String, server_default="active")
+    origin: Mapped[str] = mapped_column(String, server_default="manual")
+    created_by: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = _ts()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 FEEDBACK_KINDS = ("bug", "feature", "recommendation")

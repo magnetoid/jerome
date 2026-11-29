@@ -360,6 +360,38 @@ contents too, and `GET /v1/books/{id}/translation` lists its chapter in
 "claude-opus-5-5", "effort": "high"}}`). Its default is `claude-opus-5-5`, and a
 `local_only` book uses only a local model for it.
 
+## Glossary
+
+A translated book has a glossary: the names and terms (people, places, organisations,
+titles, other terms) the translation must render the same way every time, each a source
+text, a target text and an optional note of up to 500 characters. A book holds at most 500
+terms, and a source can appear once. A term is either `active` or `suggested`; **only active
+terms reach the model**. The translate job sends them with the system text of every
+paragraph it translates, so a book with no active term is translated exactly as before. A
+book translated by a translation service such as DeepL gets no glossary (`translation_service`
+is true in `GET /v1/books/{id}/glossary`), because such a service cannot take instructions.
+
+- `GET /v1/books/{id}/glossary` lists the terms, each with the number of source paragraphs
+  it occurs in (MCP `get_glossary`).
+- `POST /v1/books/{id}/glossary/terms` adds an active term; `PATCH /v1/glossary-terms/{id}`
+  changes one (`"note": null` clears the note, `"status": "active"` accepts a suggestion);
+  `DELETE /v1/glossary-terms/{id}` removes it (MCP `set_glossary_term`, which adds without
+  a `term_id` and changes with one, and `delete_glossary_term`).
+- `POST /v1/books/{id}/glossary/accept-all` accepts every suggestion (MCP
+  `accept_glossary_suggestions`), and `POST /v1/books/{id}/glossary/copy` with
+  `{"from_book_id": 1}` copies another book's active terms in, skipping sources already
+  there (MCP `copy_glossary`).
+- `GET /v1/books/{id}/glossary/check` lists the translated paragraphs that do not use an
+  active term's target where the source has the term (MCP `check_glossary`). It is advice:
+  it never blocks an export.
+- **AI proposals.** Estimate and start a job with `type: glossary` (MCP `suggest_glossary`,
+  after `estimate_job` with `type` `glossary`). It reads the source book and saves what it
+  finds as suggestions, which do nothing until accepted. Like any job it needs a `max_cost`,
+  runs under the book's one active job, and never changes the project's stage.
+
+All of it is under the same auth as the other calls, and MCP writes are recorded in the
+activity log.
+
 ## Finished files
 
 Besides the working exports, Jerome makes the files a book is sold as:

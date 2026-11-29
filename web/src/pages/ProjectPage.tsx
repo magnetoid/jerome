@@ -20,6 +20,8 @@ import FinishedFiles from "@/components/project/FinishedFiles";
 import ReviewUpload from "@/components/project/ReviewUpload";
 import ImportPanel from "@/components/project/ImportPanel";
 import SettingsTab from "@/components/project/SettingsTab";
+import GlossaryTab from "@/components/project/GlossaryTab";
+import { GlossaryJobStatus } from "@/components/project/glossary/SuggestWithAi";
 import TranslationPanel, { FlaggedParagraphs, SourceBookLink } from "@/components/project/TranslationPanel";
 import { PROJECTS_KEY, useProjects, type Project } from "@/hooks/useProjects";
 import { useBookJobs } from "@/hooks/useBookJobs";
@@ -42,24 +44,28 @@ interface Book {
   import_report?: unknown;
 }
 
-function MainPanel({ project, format }: { project: Project; format: string }) {
+function MainPanel({ project, format, onOpenGlossary }: { project: Project; format: string; onOpenGlossary: () => void }) {
   const id = String(project.id);
   switch (project.stage) {
     case "importing":
       return null; // the ImportPanel above shows it
     case "set_up":
       return project.work === "translate"
-        ? <TranslationPanel project={project} format={format} />
+        ? <TranslationPanel project={project} format={format} onOpenGlossary={onOpenGlossary} />
         : <StartPanel bookId={id} openCount={project.open_count} />;
     case "translated":
-      return <TranslationPanel project={project} format={format} />;
+      return <TranslationPanel project={project} format={format} onOpenGlossary={onOpenGlossary} />;
     case "translating":
     case "proofreading":
       return project.active_job
         ? <ProgressPanel bookId={id} jobId={project.active_job.id} />
         : <p className="text-sm text-muted-foreground">Starting…</p>;
-    case "needs_attention":
-      return <AttentionPanel bookId={id} activeJobId={project.active_job?.id ?? null} />;
+    case "needs_attention": {
+      // A glossary proposal can hold the slot while the stage still points at the review job
+      // that failed: then the panel shows that job (the latest review job), not the proposal.
+      const active = project.active_job;
+      return <AttentionPanel bookId={id} activeJobId={active && active.type !== "glossary" ? active.id : null} />;
+    }
     default:
       return <SummaryPanel project={project} />;
   }
@@ -77,6 +83,7 @@ export default function ProjectPage() {
   const project = projects.data?.find((p) => String(p.id) === id);
   const jobs = useBookJobs(id, project?.active_job);
   const [again, setAgain] = useState(false);
+  const [tab, setTab] = useState("overview");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const remove = useMutation({
@@ -107,6 +114,8 @@ export default function ProjectPage() {
   }
 
   const idle = project.active_job === null;
+  // The glossary proposal holds the book's one job slot without changing its stage.
+  const glossaryBusy = project.active_job?.type === "glossary";
   // A PDF whose import failed has no review to act on; the ImportPanel offers Retry.
   const importFailed = book.data?.import_status === "failed";
   // Preview and the original file wait for the import to finish.
@@ -155,16 +164,18 @@ export default function ProjectPage() {
         </div>
       </header>
 
-      <Tabs defaultValue="overview">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="settings">Settings</TabsTrigger>
+          {project.work === "translate" && <TabsTrigger value="glossary">Glossary</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="overview" className="space-y-6 pt-4">
           <section className={cn(PANEL, "space-y-4")}>
             <ImportPanel bookId={id} />
-            {!importFailed && <MainPanel project={project} format={format} />}
+            {glossaryBusy && <GlossaryJobStatus project={project} onOpenGlossary={() => setTab("glossary")} />}
+            {!importFailed && <MainPanel project={project} format={format} onOpenGlossary={() => setTab("glossary")} />}
             {resumable && (
               <div className="border-t pt-4">
                 <AttentionPanel bookId={id} activeJobId={null} />
@@ -202,6 +213,12 @@ export default function ProjectPage() {
         <TabsContent value="settings" className="pt-4">
           <SettingsTab bookId={id} />
         </TabsContent>
+
+        {project.work === "translate" && (
+          <TabsContent value="glossary" className="pt-4">
+            <GlossaryTab project={project} />
+          </TabsContent>
+        )}
       </Tabs>
 
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>

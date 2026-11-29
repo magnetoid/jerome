@@ -1,13 +1,9 @@
 import { useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
-import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
+import CancelJob from "@/components/project/CancelJob";
 import { POLL_MS, PROJECTS_KEY } from "@/hooks/useProjects";
 import { money } from "@/lib/format";
 import {
@@ -59,16 +55,6 @@ export default function ProgressPanel({ bookId, jobId }: { bookId: string; jobId
     }
   }, [status, client, bookId]);
 
-  const cancel = useMutation({
-    mutationFn: () => apiFetch<Job>(`/v1/jobs/${jobId}/cancel`, { method: "POST" }),
-    onSuccess: (j) => {
-      client.setQueryData(jobKey(jobId), j);
-      void client.invalidateQueries({ queryKey: PROJECTS_KEY });
-      void client.invalidateQueries({ queryKey: summaryKey(bookId) });
-      void client.invalidateQueries({ queryKey: jobsKey(bookId) });
-    },
-  });
-
   if (job.isPending) return <p className="text-sm text-muted-foreground">Loading progress…</p>;
   if (job.isError) return <p role="alert" className="text-sm text-destructive">{detailOf(job.error)}</p>;
 
@@ -114,25 +100,12 @@ export default function ProgressPanel({ bookId, jobId }: { bookId: string; jobId
         </p>
       )}
 
-      {cancel.isError && <p role="alert" className="text-sm text-destructive">{detailOf(cancel.error)}</p>}
-
-      <AlertDialog>
-        <AlertDialogTrigger asChild>
-          <Button variant="outline">Cancel</Button>
-        </AlertDialogTrigger>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Cancel {noun}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Work already finished is kept. You can resume later.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep going</AlertDialogCancel>
-            <AlertDialogAction onClick={() => cancel.mutate()}>Cancel {noun}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <CancelJob
+        bookId={bookId}
+        jobId={jobId}
+        noun={noun}
+        onCancelled={() => void client.invalidateQueries({ queryKey: summaryKey(bookId) })}
+      />
     </div>
   );
 }

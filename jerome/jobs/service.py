@@ -7,13 +7,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from jerome.core.books import ensure_imported, get_book
+from jerome.core.glossary import MAX_TERMS, has_room, translation_book
 from jerome.core.translation import ensure_not_source
 from jerome.errors import Conflict, NotFound
 from jerome.jobs.estimate import (
     ALL_PASSES,
     PassName,
+    estimate_glossary,
     estimate_job,
     estimate_translation,
+    glossary_chapter_ids,
     included_chapter_ids,
     pending_chapter_ids,
 )
@@ -48,6 +51,7 @@ _ACTIVE_WHAT = {
     "proofread": "an active proofreading job",
     "translate": "an active job",
     "publish": "an active job making a finished file",
+    "glossary": "an active job",
 }
 
 
@@ -144,6 +148,44 @@ def create_translation_job(
         type="translate",
         status="queued",
         passes=["translate"],
+        chapter_ids=None,
+        max_cost=max_cost,
+        estimate=estimate.to_json(),
+        callback_url=callback_url,
+        created_by=actor,
+    )
+    for chapter_id in chapters:
+        job.tasks.append(JobTask(kind="chapter", chapter_id=chapter_id))
+    return _add(session, job)
+
+
+def create_glossary_job(
+    session: Session,
+    registry: Registry,
+    book_id: int,
+    *,
+    max_cost: Decimal,
+    callback_url: str | None,
+    actor: str,
+) -> Job:
+    """A job that proposes glossary terms from the source book, one task per chapter whose
+    source chapter has text. It holds the book's one active job slot but never changes the
+    project's stage."""
+    book = translation_book(session, book_id)
+    ensure_imported(book)
+    chapters = glossary_chapter_ids(session, book_id)
+    if not chapters:
+        raise Conflict(f"book {book_id} has no source text to find glossary terms in")
+    if not has_room(session, book_id):
+        raise Conflict(f"the glossary already holds {MAX_TERMS} terms, the most a book can have")
+    if (conflict := _active_conflict(session, book_id)) is not None:
+        raise conflict
+    estimate = estimate_glossary(session, registry, book_id)
+    job = Job(
+        book_id=book_id,
+        type="glossary",
+        status="queued",
+        passes=["glossary"],
         chapter_ids=None,
         max_cost=max_cost,
         estimate=estimate.to_json(),

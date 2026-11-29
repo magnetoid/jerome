@@ -141,3 +141,81 @@ def test_book_jobs_listed_newest_first(client, auth, book, session):
     assert {"status", "tasks", "cost_actual"} <= set(r.json()[0])
     assert client.get("/v1/books/999999/jobs", headers=auth).status_code == 404
     assert client.get(url).status_code == 401
+
+
+@pytest.fixture
+def translated_id(client, session, tmp_storage, test_settings):
+    from jerome.core.translation import import_for_translation
+    from jerome.models import FakeProvider
+    from tests.fixtures.docx_builders import make_docx
+    from tests.fixtures.translation import registry_for
+
+    reg = registry_for(test_settings, FakeProvider([], token_count=1000))
+    client.app.dependency_overrides[get_registry] = lambda: reg
+    book = import_for_translation(
+        session,
+        tmp_storage,
+        filename="b.docx",
+        data=make_docx(["The Warden spoke.", "Mira stayed."]),
+        source_variant="en-GB",
+        target_variant="de-DE",
+    )
+    return book.id
+
+
+def test_estimate_glossary(client, auth, translated_id):
+    r = client.post(f"/v1/books/{translated_id}/estimate", json={"type": "glossary"}, headers=auth)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["chunks"] == 1 and set(body["per_pass"]) == {"glossary"}
+
+
+def test_create_glossary_job(client, auth, translated_id):
+    r = client.post(
+        f"/v1/books/{translated_id}/jobs",
+        json={"type": "glossary", "max_cost": "2"},
+        headers=auth,
+    )
+    assert r.status_code == 201
+    job = r.json()
+    assert (job["type"], job["status"], job["passes"]) == ("glossary", "queued", ["glossary"])
+    assert job["book_id"] == translated_id
+    (task,) = job["tasks"]
+    assert task["kind"] == "chapter" and task["chunks_total"] == 1
+    assert client.get(f"/v1/jobs/{job['id']}", headers=auth).json() == job
+    again = client.post(
+        f"/v1/books/{translated_id}/jobs",
+        json={"type": "glossary", "max_cost": "2"},
+        headers=auth,
+    )
+    assert again.status_code == 409
+
+
+def test_create_glossary_job_on_a_full_glossary_is_409(client, auth, session, translated_id):
+    from jerome.core.glossary import MAX_TERMS, add_suggestions
+    from jerome.translate.glossary import ProposedTerm
+
+    filler = [ProposedTerm(f"Term {i}", f"Begriff {i}", "term", None) for i in range(MAX_TERMS)]
+    add_suggestions(session, translated_id, filler, actor="ann")
+    r = client.post(
+        f"/v1/books/{translated_id}/jobs",
+        json={"type": "glossary", "max_cost": "2"},
+        headers=auth,
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"] == "the glossary already holds 500 terms, the most a book can have"
+
+
+def test_create_glossary_job_requires_max_cost_422(client, auth, translated_id):
+    for body in ({"type": "glossary"}, {"type": "glossary", "max_cost": 0}):
+        r = client.post(f"/v1/books/{translated_id}/jobs", json=body, headers=auth)
+        assert r.status_code == 422
+        # only max_cost is at fault: "glossary" is an accepted type
+        assert {tuple(e["loc"]) for e in r.json()["detail"]} == {("body", "max_cost")}
+
+
+def test_glossary_job_on_a_proofread_book_is_409(client, auth, book):
+    r = client.post(
+        f"/v1/books/{book.id}/jobs", json={"type": "glossary", "max_cost": 1}, headers=auth
+    )
+    assert r.status_code == 409

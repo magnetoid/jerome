@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
@@ -15,6 +15,7 @@ import {
   bookKey, chaptersKey, detailOf, jobsKey, translationKey, type Chapter, type Job,
   type TranslatedBlock, type TranslationState,
 } from "@/lib/jobs";
+import { glossaryKey, plural, type Glossary } from "@/lib/glossary";
 
 interface Estimate {
   chunks: number;
@@ -25,6 +26,8 @@ interface Props {
   project: Project;
   /** The book's file format: only a DOCX block can be kept as the original. */
   format: string;
+  /** Opens the project page's Glossary tab. */
+  onOpenGlossary?: () => void;
 }
 
 /**
@@ -32,15 +35,79 @@ interface Props {
  * the translation's estimate and Start while blocks wait for it (`set_up`), then the result
  * and the proofreading Start once it has finished (`translated`).
  */
-export default function TranslationPanel({ project, format }: Props) {
+export default function TranslationPanel({ project, format, onOpenGlossary }: Props) {
   return project.stage === "translated"
-    ? <TranslatedSummary project={project} format={format} />
-    : <TranslationStart project={project} />;
+    ? <TranslatedSummary project={project} format={format} onOpenGlossary={onOpenGlossary} />
+    : <TranslationStart project={project} onOpenGlossary={onOpenGlossary} />;
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** The glossary proposal holds the book's one job slot; nothing else can start until it is done. */
+const holdsBook = (project: Project) => project.active_job?.type === "glossary";
 
-function TranslationStart({ project }: { project: Project }) {
+/** Why `what` cannot start now, with a way to the Glossary tab where the proposal is dealt with. */
+function heldNote(project: Project, what: "Translation" | "Proofreading", onOpen?: () => void): ReactNode {
+  if (!holdsBook(project)) return null;
+  const paused = project.active_job?.status === "paused_cost_cap";
+  return (
+    <>
+      {paused
+        ? "The glossary proposal is paused at its cost limit. Resume or cancel it on the Glossary tab."
+        : `The glossary proposal is still running. ${what} can start when it is done.`}
+      {onOpen && (
+        <Button type="button" variant="link" size="sm" className="ml-2 h-auto p-0" onClick={onOpen}>
+          Open the glossary
+        </Button>
+      )}
+    </>
+  );
+}
+
+/** What the glossary will do for this translation: the terms used, suggestions that are not, or no glossary. */
+function GlossaryNote({ bookId, onOpen }: { bookId: string; onOpen?: () => void }) {
+  const glossary = useQuery({
+    queryKey: glossaryKey(bookId),
+    queryFn: () => apiFetch<Glossary>(`/v1/books/${bookId}/glossary`),
+  });
+  const g = glossary.data;
+    if (!g) return null;
+  if (g.translation_service) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        The translation service does not receive the glossary. The check afterwards still lists any wording that differs.
+      </p>
+    );
+  }
+  const link = onOpen && (
+    <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={onOpen}>
+      Open the glossary
+    </Button>
+  );
+  return (
+    <div className="space-y-1 text-sm">
+      {g.active === 0 && g.suggested === 0 && (
+        <p className="flex flex-wrap items-center gap-x-3">
+          <span className="text-amber-900 dark:text-amber-200">
+            No glossary yet. Names and terms may be translated differently across chapters.
+          </span>
+          {link}
+        </p>
+      )}
+      {g.active > 0 && (
+        <p className="flex flex-wrap items-center gap-x-3">
+          <span>Glossary: {plural(g.active, "term", "terms")} will be used.</span>
+          {link}
+        </p>
+      )}
+      {g.suggested > 0 && (
+        <p className="text-muted-foreground">
+          {plural(g.suggested, "suggested term is", "suggested terms are")} not accepted and will not be used.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function TranslationStart({ project, onOpenGlossary }: { project: Project; onOpenGlossary?: () => void }) {
   const bookId = String(project.id);
   const client = useQueryClient();
   const [limit, setLimit] = useState<string | null>(null);
@@ -73,7 +140,8 @@ function TranslationStart({ project }: { project: Project }) {
     },
   });
 
-  const canStart = limitValid && !start.isPending;
+  const blockedBy = heldNote(project, "Translation", onOpenGlossary);
+  const canStart = limitValid && !start.isPending && !blockedBy;
   const error = estimate.isError ? detailOf(estimate.error) : start.isError ? detailOf(start.error) : null;
   const pending = project.translation?.pending;
   const from = project.source_variant ? variantLabel(project.source_variant) : "the source language";
@@ -93,6 +161,8 @@ function TranslationStart({ project }: { project: Project }) {
         {` from ${from} to ${variantLabel(project.variant)}, chapter by chapter. `}
         Proofreading waits for you to start it once the translation is done.
       </p>
+
+      <GlossaryNote bookId={bookId} onOpen={onOpenGlossary} />
 
       <p className="text-sm" aria-live="polite">
         {estimate.data
@@ -116,9 +186,12 @@ function TranslationStart({ project }: { project: Project }) {
 
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 
-      <Button type="submit" disabled={!canStart}>
-        {start.isPending ? "Starting…" : "Start translation"}
-      </Button>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Button type="submit" disabled={!canStart}>
+          {start.isPending ? "Starting…" : "Start translation"}
+        </Button>
+        {blockedBy && <p className="text-sm text-muted-foreground">{blockedBy}</p>}
+      </div>
     </form>
   );
 }
@@ -154,7 +227,7 @@ function UntranslatedTitles({ bookId, ids }: { bookId: string; ids: number[] }) 
   return <p className="text-sm text-muted-foreground">{names ? `${text}: ${names}.` : `${text}.`}</p>;
 }
 
-function TranslatedSummary({ project, format }: Props) {
+function TranslatedSummary({ project, format, onOpenGlossary }: Props) {
   const bookId = String(project.id);
   const state = useTranslationState(bookId);
   const counts = state.data?.counts ?? {};
@@ -176,7 +249,12 @@ function TranslatedSummary({ project, format }: Props) {
         <p className="text-sm text-muted-foreground">
           Proofreading runs on the translated text, in {variantLabel(project.variant)}.
         </p>
-        <StartPanel bookId={bookId} openCount={project.open_count} flaggedCount={state.data?.flagged.length ?? 0} />
+        <StartPanel
+          bookId={bookId}
+          openCount={project.open_count}
+          flaggedCount={state.data?.flagged.length ?? 0}
+          blockedBy={heldNote(project, "Proofreading", onOpenGlossary)}
+        />
       </section>
     </div>
   );

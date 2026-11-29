@@ -608,6 +608,7 @@ def retranslate_block(session: Session, registry: Registry, block_id: int, *, ac
     run again, and the block is written. When the reply cannot be used, the block keeps what
     it had: a flagged block stays flagged."""
     # the worker imports this module (through books), so its billing helpers load late
+    from jerome.core.glossary import active_entries
     from jerome.core.style_sheets import get_style_sheet
     from jerome.jobs.worker import Billed, billed_from
 
@@ -632,6 +633,7 @@ def retranslate_block(session: Session, registry: Registry, block_id: int, *, ac
     item = TranslateItem(
         block.id, block.source_ref or str(block.id), src.text, marks_from_json(src.marks)
     )
+    glossary = active_entries(session, book.id)
     context = context_from(previous_pairs(session, block.id))
     decoded: Decoded | None = None
     try:
@@ -643,6 +645,7 @@ def retranslate_block(session: Session, registry: Registry, block_id: int, *, ac
             provider,
             cfg.model,
             cfg.effort,
+            glossary,
         )
     except (ModelRefusal, ModelOutputError) as exc:
         billed = billed_from(exc)

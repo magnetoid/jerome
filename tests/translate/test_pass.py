@@ -4,6 +4,7 @@ from jerome.documents.model import PLACEHOLDER, Mark, MarkKind
 from jerome.errors import UnsupportedLanguagePair
 from jerome.models.base import ModelOutputError, ModelRefusal, Usage
 from jerome.models.fake import FakeProvider
+from jerome.translate.glossary import GlossaryEntry
 from jerome.translate.pass_ import (
     TRANSLATION_SCHEMA,
     TranslateChunk,
@@ -180,3 +181,63 @@ def test_pass_fails_a_reply_with_characters_xml_cannot_carry():
     provider = FakeProvider([scripted({1: "Hallo\x0cWelt"})])
     r = run_translate_pass(chunk_of(1), EN, DE, [], provider, "m", None)
     assert r.failed == [1] and r.done == {}
+
+
+GL_EN = StyleSheet("en-GB", "‘’“”", {}, ["Ilse"])
+GL_ITEM = TranslateItem(1, "k", "The Warden spoke.", [])
+TERMS = (
+    GlossaryEntry("Warden", "Hüter", "the office, not a jailer"),
+    GlossaryEntry("Marrow Keep", "Markfeste"),
+)
+
+
+def system_text(glossary=()):
+    system, _ = build_translate_request(GL_EN, DE, TranslateChunk([GL_ITEM]), [], glossary)
+    return system[0].text
+
+
+def test_no_glossary_leaves_the_system_text_as_it_was():
+    text = system_text()
+    assert "lossary" not in text and "Glossar" not in text
+    assert text.endswith('untranslated):\n["Ilse"]\n')
+
+
+def test_glossary_follows_the_ignore_list_sorted_as_given():
+    text = system_text(TERMS)
+    base = system_text().rstrip("\n")
+    assert text.startswith(base)
+    tail = text[len(base) :]
+    assert "the glossary wins" in tail
+    assert tail.rstrip().endswith(
+        '[{"source": "Warden", "target": "Hüter", "note": "the office, not a jailer"}, '
+        '{"source": "Marrow Keep", "target": "Markfeste"}]'
+    )
+
+
+def test_glossary_instruction_is_in_the_source_language():
+    system, _ = build_translate_request(DE, GL_EN, TranslateChunk([GL_ITEM]), [], TERMS)
+    assert "Glossar:" in system[0].text and "Glossary:" not in system[0].text
+    assert "gilt das Glossar" in system[0].text
+
+
+def test_system_text_is_the_same_for_every_chunk_and_stays_cached():
+    one, _ = build_translate_request(GL_EN, DE, TranslateChunk([GL_ITEM]), [], TERMS)
+    other_chunk = TranslateChunk([TranslateItem(2, "k2", "Other.", [])])
+    other, _ = build_translate_request(GL_EN, DE, other_chunk, [("a", "b")], TERMS)
+    assert one[0].text == other[0].text and one[0].cache is True
+
+
+def test_a_translation_service_is_called_without_the_glossary():
+    class Service:
+        name = "svc"
+
+        def __init__(self):
+            self.calls = []
+
+        def translate_texts(self, texts, source_lang, target_lang, keep):
+            self.calls.append((texts, source_lang, target_lang, keep))
+            return list(texts), Usage(1, 0)
+
+    svc = Service()
+    run_translate_pass(TranslateChunk([GL_ITEM]), GL_EN, DE, [], svc, "m", None, glossary=TERMS)
+    assert svc.calls == [(["The Warden spoke."], "en", "DE", ["Ilse"])]

@@ -4,6 +4,8 @@ import type { Stage } from "@/components/StageBadge";
 
 export interface ActiveJob {
   id: number | string;
+  /** "proofread", "translate", "glossary" or "import". */
+  type: string;
   status: "queued" | "running" | "paused_cost_cap" | string;
   chapters_done: number;
   chapters_total: number;

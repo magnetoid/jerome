@@ -6,7 +6,7 @@ from sqlalchemy import event
 from jerome.core.projects import chapter_review, chapter_summary, derive_stage, list_projects
 from jerome.core.suggestions import decide
 from jerome.errors import NotFound
-from jerome.orm import Block, Chapter, Decision, Job, JobTask
+from jerome.orm import ACTIVE_JOB_STATUSES, Block, Chapter, Decision, Job, JobTask
 from tests.fixtures.suggestions import add_one
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
@@ -186,8 +186,8 @@ def test_projects_list_one_request_shape_and_order(session, book_factory):
     assert by["A"]["active_job"] is None
     assert by["B"]["stage"] == "proofreading"
     assert by["B"]["active_job"] == {
-        "id": jb.id, "status": "running", "chapters_done": 1, "chapters_total": 2,
-        "cost_actual": "1.2500", "max_cost": "5.0000",
+        "id": jb.id, "type": "proofread", "status": "running", "chapters_done": 1,
+        "chapters_total": 2, "cost_actual": "1.2500", "max_cost": "5.0000",
     }  # fmt: skip
     assert by["B"]["last_activity"] == {
         "actor": "cy",
@@ -444,3 +444,48 @@ def test_publish_jobs_are_not_review_stages(session, book_factory):
     session.flush()
     (row,) = list_projects(session)
     assert row["stage"] == "done" and row["active_job"] is None
+
+
+def _translation_project(session, tmp_storage, *, translated: bool):
+    from jerome.core.translation import import_for_translation
+    from tests.fixtures.docx_builders import make_docx
+
+    book = import_for_translation(
+        session,
+        tmp_storage,
+        filename="t.docx",
+        data=make_docx(["One.", "Two."]),
+        source_variant="en-GB",
+        target_variant="de-DE",
+    )
+    if translated:
+        for block in session.query(Block).filter_by(book_id=book.id):
+            block.text, block.translation_status = "Eins.", "done"
+        _job(session, book, "completed", T0).type = "translate"
+        session.flush()
+    return book
+
+
+def test_a_glossary_job_leaves_the_stage_alone(session, tmp_storage):
+    for translated, stage in ((False, "set_up"), (True, "translated")):
+        book = _translation_project(session, tmp_storage, translated=translated)
+        glossary = _job(session, book, "queued", T0 + timedelta(days=1))
+        glossary.type = "glossary"
+        for status in ("queued", "running", "paused_cost_cap", "failed", "completed"):
+            glossary.status = status
+            session.flush()
+            row = next(p for p in list_projects(session) if p["id"] == book.id)
+            assert row["stage"] == stage, status
+            if status in ACTIVE_JOB_STATUSES:  # it holds the book's one active job slot
+                assert row["active_job"]["type"] == "glossary", status
+                assert row["active_job"]["id"] == glossary.id
+            else:
+                assert row["active_job"] is None, status
+
+
+def test_active_job_names_its_type(session, tmp_storage):
+    book = _translation_project(session, tmp_storage, translated=False)
+    _job(session, book, "running", T0).type = "translate"
+    session.flush()
+    (row,) = list_projects(session)
+    assert row["active_job"]["type"] == "translate" and row["stage"] == "translating"

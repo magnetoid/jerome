@@ -75,6 +75,7 @@ mcp = JeromeMCP("jerome", log_level="WARNING")
 from jerome.mcp import (  # noqa: E402, F401
     tools_books,
     tools_files,
+    tools_glossary,
     tools_jobs,
     tools_publication,
     tools_publish,

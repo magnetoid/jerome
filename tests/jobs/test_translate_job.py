@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
+from jerome.core.glossary import add_suggestions, add_term
 from jerome.core.translation import (
     import_for_translation,
     keep_source_block,
@@ -20,6 +21,7 @@ from jerome.jobs.service import create_job, create_translation_job
 from jerome.jobs.worker import claim_task, run_task
 from jerome.models import FakeProvider, ModelOutputError, ModelRefusal, Usage, cost
 from jerome.orm import Block, Chapter, Job, JobTask, ModelUsage, Segment
+from jerome.translate.glossary import ProposedTerm
 from tests.fixtures.docx_builders import make_docx
 from tests.fixtures.epub_builders import make_epub
 from tests.fixtures.translation import deps_for, drain, echo, registry_for
@@ -688,3 +690,53 @@ def test_machine_translation_is_not_retried_item_by_item(
     assert (one.text, one.translation_status) == ("Erster Absatz.", "done")
     assert two.translation_status == "flagged"
     assert len(usage_rows(session_factory, job_id)) == 1
+
+
+def test_translate_job_sends_the_active_glossary_and_no_suggestion(
+    session_factory, tmp_storage, test_settings
+):
+    t = imported(session_factory, tmp_storage)
+    with session_factory() as s:
+        add_term(s, t, source="Warden", target="Hüter", actor="a")
+        add_suggestions(s, t, [ProposedTerm("Lantern", "Laterne", "term", None)], actor="a")
+        s.commit()
+    provider = FakeProvider(echo())
+    reg = registry_for(test_settings, provider)
+    start(session_factory, reg, t)
+    drain(session_factory, deps_for(reg))
+    assert provider.calls
+    for call in provider.calls:
+        text = call["system"][0].text
+        assert "Warden" in text and "Lantern" not in text
+
+
+def test_translate_again_sends_the_glossary(session_factory, tmp_storage, test_settings):
+    t, (b1, b2, b3), provider, reg, job_id = _flagged_book(
+        session_factory, tmp_storage, test_settings
+    )
+    with session_factory() as s:
+        add_term(s, t, source="Warden", target="Hüter", actor="a")
+        s.commit()
+    provider.responses = [scripted({b2: "Zweiter."})]
+    with session_factory() as s:
+        retranslate_block(s, reg, b2, actor="a")
+        s.commit()
+    assert "Warden" in provider.calls[-1]["system"][0].text
+
+
+def test_translation_estimate_counts_the_glossary(session_factory, tmp_storage, test_settings):
+    t = imported(session_factory, tmp_storage)
+    with session_factory() as s:
+        add_term(s, t, source="Warden", target="Hüter", actor="a")
+        s.commit()
+    seen = []
+
+    class Counting(FakeProvider):
+        def count_tokens(self, *, model, system, user):
+            seen.append(system[0].text)
+            return 1000
+
+    reg = registry_for(test_settings, Counting([]))
+    with session_factory() as s:
+        estimate_translation(s, reg, t)
+    assert seen and all("Warden" in text for text in seen)

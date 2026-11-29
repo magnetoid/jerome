@@ -9,6 +9,7 @@ from jerome.documents.model import PLACEHOLDER, Mark
 from jerome.errors import UnsupportedLanguagePair
 from jerome.models.base import CompletionResult, ModelOutputError, Provider, SystemPart
 from jerome.models.deepl import target_code
+from jerome.translate.glossary import GlossaryEntry
 from jerome.translate.tags import Decoded, TagError, decode, encode, escape_text
 from jerome.types import StyleSheet
 
@@ -90,6 +91,24 @@ _IGNORE_HEADING = {
 }
 
 
+_GLOSSARY_INSTRUCTION = {
+    "en": (
+        "Glossary: the list below gives the agreed translation of names and terms. "
+        "Whenever a source term appears, use its translation, inflected as the grammar of "
+        "the target sentence requires. A note says when the term applies. Never use another "
+        "translation for a listed term. Where the glossary and the ignore list disagree "
+        "about a word, the glossary wins."
+    ),
+    "de": (
+        "Glossar: Die folgende Liste gibt die vereinbarte Übersetzung von Namen und Begriffen "
+        "an. Wo immer ein Ausgangsbegriff vorkommt, ist seine Übersetzung zu verwenden, "
+        "gebeugt, wie es die Grammatik des Zielsatzes verlangt. Eine Anmerkung sagt, wann der "
+        "Begriff gilt. Für einen aufgeführten Begriff nie eine andere Übersetzung verwenden. "
+        "Wo Glossar und Ignorierliste einander widersprechen, gilt das Glossar."
+    ),
+}
+
+
 def _check_pair(source: StyleSheet, target: StyleSheet) -> None:
     if source.language == target.language:
         raise UnsupportedLanguagePair(
@@ -97,7 +116,9 @@ def _check_pair(source: StyleSheet, target: StyleSheet) -> None:
         )
 
 
-def _instructions(source: StyleSheet, target: StyleSheet) -> str:
+def _instructions(
+    source: StyleSheet, target: StyleSheet, glossary: Sequence[GlossaryEntry] = ()
+) -> str:
     _check_pair(source, target)
     template = (
         resources.files("jerome.translate")
@@ -111,7 +132,16 @@ def _instructions(source: StyleSheet, target: StyleSheet) -> str:
     )
     ignore = sorted(set(source.ignore_words) | set(target.ignore_words))
     heading = _IGNORE_HEADING[source.language]
-    return f"{prompt.rstrip()}\n\n{heading}\n{json.dumps(ignore, ensure_ascii=False)}\n"
+    text = f"{prompt.rstrip()}\n\n{heading}\n{json.dumps(ignore, ensure_ascii=False)}\n"
+    if glossary:
+        rows = [
+            {"source": g.source, "target": g.target, **({"note": g.note} if g.note else {})}
+            for g in glossary
+        ]
+        text += (
+            f"\n{_GLOSSARY_INSTRUCTION[source.language]}\n{json.dumps(rows, ensure_ascii=False)}\n"
+        )
+    return text
 
 
 _REMINDER = (
@@ -125,8 +155,9 @@ def build_translate_request(
     target: StyleSheet,
     chunk: TranslateChunk,
     context: list[tuple[str, str]],
+    glossary: Sequence[GlossaryEntry] = (),
 ) -> tuple[list[SystemPart], str]:
-    system = [SystemPart(_instructions(source, target), cache=True)]
+    system = [SystemPart(_instructions(source, target, glossary), cache=True)]
     parts = [
         f"<context>\n<source>{escape_text(src)}</source>\n"
         f"<translation>{escape_text(done)}</translation>\n</context>"
@@ -156,6 +187,7 @@ def run_translate_pass(
     provider: Provider,
     model: str,
     effort: str | None,
+    glossary: Sequence[GlossaryEntry] = (),
 ) -> TranslatePassResult:
     """One model (or DeepL) call for the chunk. ModelRefusal and ModelOutputError
     propagate; nothing is retried here. An item fails when the reply misses it, repeats
@@ -164,7 +196,7 @@ def run_translate_pass(
     if hasattr(provider, "translate_texts"):
         result = _machine_translate(chunk, source, target, provider, model)
     else:
-        result = _model_translate(chunk, source, target, context, provider, model, effort)
+        result = _model_translate(chunk, source, target, context, provider, model, effort, glossary)
     return _read_reply(chunk, result)
 
 
@@ -194,8 +226,9 @@ def _model_translate(
     provider: Provider,
     model: str,
     effort: str | None,
+    glossary: Sequence[GlossaryEntry] = (),
 ) -> CompletionResult:
-    system, user = build_translate_request(source, target, chunk, context)
+    system, user = build_translate_request(source, target, chunk, context, glossary)
     return provider.complete(
         model=model,
         system=system,

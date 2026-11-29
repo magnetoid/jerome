@@ -83,6 +83,9 @@ export const PUBLICATION = {
   rights: "© 2026 Ann Author", description: null, trim_size: "6x9in", has_cover: false,
 };
 
+/** A glossary with nothing in it, as the translation start panel reads it by default. */
+export const EMPTY_GLOSSARY = { terms: [], active: 0, suggested: 0, limit: 500, translation_service: false };
+
 /** Every read the page makes, with sensible defaults; override per test. */
 export function pageApi(over: Record<string, Parameters<typeof mockApi>[0][string]> = {}, proj: P = project()) {
   return mockApi({
@@ -95,6 +98,7 @@ export function pageApi(over: Record<string, Parameters<typeof mockApi>[0][strin
     "GET /v1/books/1/auto-apply": () => json(200, AUTO),
     "POST /v1/books/1/estimate": () => json(200, estimate()),
     "GET /v1/books/1/publication": () => json(200, PUBLICATION),
+    "GET /v1/books/1/glossary": () => json(200, EMPTY_GLOSSARY),
     ...over,
   });
 }
@@ -116,3 +120,29 @@ export const callsTo = (f: ReturnType<typeof mockApi>, method: string, path: str
   f.mock.calls.filter(([p, i]) => p === path && ((i as RequestInit | undefined)?.method ?? "GET") === method);
 
 export const bodyOf = (call: unknown[]) => JSON.parse(((call[1] as RequestInit).body as string) ?? "null");
+
+const term = (over: P = {}): P => ({
+  book_id: 1, note: null, kind: "term", status: "active", origin: "manual", occurrences: 0,
+  created_at: "2026-11-03T10:00:00Z", updated_at: "2026-11-03T10:00:00Z", ...over,
+});
+
+/** Two active terms and one suggestion, as GET /v1/books/1/glossary returns them (suggested first). */
+export const GLOSSARY = {
+  terms: [
+    term({ id: 9, source: "Harbour Master", target: "Hafenmeister", kind: "title", status: "suggested", origin: "ai", occurrences: 3 }),
+    term({ id: 7, source: "lighthouse", target: "Leuchtturm", note: "always one word", occurrences: 12 }),
+    term({ id: 8, source: "Captain Hale", target: "Kapitän Hale", kind: "person", occurrences: 5 }),
+  ],
+  active: 2,
+  suggested: 1,
+  limit: 500,
+  translation_service: false,
+};
+
+/** pageApi for a translation project, with the glossary read added; override per test. */
+export function glossaryApi(
+  over: Record<string, Parameters<typeof mockApi>[0][string]> = {},
+  proj: P = translateProject(),
+) {
+  return pageApi({ "GET /v1/books/1/glossary": () => json(200, GLOSSARY), ...over }, proj);
+}
