@@ -164,7 +164,7 @@ A new job type `glossary` on the translated book:
   the task's last attempt. Neither fails the job; other errors (network, no key) fail the task
   as they do today.
 - **Estimate:** `POST /v1/books/{id}/estimate` accepts `type: "glossary"`: input tokens counted
-  as for translation, output assumed at 600 tokens per call for the low bound and 1500 for the
+  as for translation, output assumed at 600 tokens per call for the low bound and 4000 for the
   high bound.
 - **Slot:** it holds the book's one active job slot, so a translation cannot start while it
   runs, and it cannot start while another job runs.
